@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-floor="2">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>blepblep - Solana Trader Tower</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="/src/client/styles.css" />
+  </head>
+  <body>
+    <canvas id="stage" aria-label="blepblep Solana Trader Tower interactive stage"></canvas>
+
+    <div class="chrome-layer">
+      <header id="hud-top" class="hud-top" aria-label="Wallet identity and tower controls"></header>
+      <nav id="floor-bar" class="floor-bar" aria-label="Trader tower floors"></nav>
+      <div id="floor-banner" class="floor-banner" role="status" aria-live="polite"></div>
+      <div id="chat-dock" class="chat-dock" aria-label="Floor live chat"></div>
+
+      <footer class="colophon" aria-label="Controls and data attribution">
+        <span class="colophon-controls"
+          >1-5 floors · A/D walk · Space hop · E nod · Click critter to inspect</span
+        >
+        <span class="colophon-sep" aria-hidden="true">·</span>
+        <span class="colophon-credit">
+          Powered by
+          <a
+            class="colophon-link"
+            href="https://www.coingecko.com/en/api"
+            target="_blank"
+            rel="noopener noreferrer"
+            >CoinGecko Onchain API</a
+          >
+        </span>
+      </footer>
+    </div>
+
+    <aside id="loupe" class="loupe" hidden aria-hidden="true"></aside>
+    <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+    <aside
+      id="wallet-drawer"
+      class="ticket-drawer"
+      hidden
+      role="dialog"
+      aria-modal="false"
+      aria-label="Wallet inspector"
+    ></aside>
+    <div
+      id="share-modal"
+      class="share-modal"
+      hidden
+      role="dialog"
+      aria-modal="true"
+      aria-label="Share your floor card"
+    ></div>
+
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
