@@ -290,9 +290,14 @@ function renderCardToCanvas(
   ctx.strokeStyle = 'rgba(31, 43, 70, 0.22)';
   ctx.stroke();
 
+  const badgeText = profile.source === 'live-coingecko' ? 'ONCHAIN VERIFIED' : 'SAMPLE TRADER';
+  ctx.font = '600 11px "JetBrains Mono", monospace';
+  const badgeWidth = Math.ceil(ctx.measureText(badgeText).width);
+  const maxPillWidth = Math.max(160, CARD_W - 30 - badgeWidth - 14 - 28);
+
   const pillText = `${floor.code} · ${floor.name.toUpperCase()} (${floor.rangeLabel})`;
   ctx.font = '700 12px "Plus Jakarta Sans", system-ui, sans-serif';
-  const pillWidth = Math.min(390, Math.ceil(ctx.measureText(pillText).width) + 28);
+  const pillWidth = Math.min(maxPillWidth, Math.ceil(ctx.measureText(pillText).width) + 28);
 
   roundRectPath(ctx, 28, 28, pillWidth, 28, 999);
   ctx.fillStyle = floor.accentHex;
@@ -303,16 +308,12 @@ function renderCardToCanvas(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.textBaseline = 'middle';
-  ctx.fillText(pillText, 42, 42.5);
+  ctx.fillText(pillText, 42, 42.5, pillWidth - 28);
 
   ctx.fillStyle = INK_MUTED;
   ctx.font = '600 11px "JetBrains Mono", monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(
-    profile.source === 'live-coingecko' ? 'ONCHAIN VERIFIED' : 'SAMPLE TRADER',
-    CARD_W - 30,
-    42.5,
-  );
+  ctx.fillText(badgeText, CARD_W - 30, 42.5);
   ctx.textAlign = 'left';
 
   drawCritterEmblem(

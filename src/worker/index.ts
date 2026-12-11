@@ -49,6 +49,8 @@ export interface ScheduledControllerLike {
 }
 
 const DEFAULT_MAX_CREDITS = 5_000;
+const WORKER_MAX_TRENDING_TOKENS = 14;
+const WORKER_SEED_CONCURRENCY = 5;
 const EDGE_CACHE_SECONDS = 3_600;
 const FLOORS_CACHE_KEY = 'floors:latest';
 const FLOORS_TTL_SECONDS = 86_400;
@@ -194,36 +196,26 @@ async function writeGlobalCache(
   } catch {}
 }
 
-let cachedServiceKey: string | null = null;
-let cachedService: CoinGeckoService | null = null;
-
-function resolveService(
+function createWorkerService(
   env: WorkerEnv,
   fetchFn?: FetchLike,
 ): CoinGeckoService {
   const apiKey = env.COINGECKO_API_KEY ?? '';
   const maxCredits = parseEnvInt(env.MAX_CREDITS_PER_PROCESS, DEFAULT_MAX_CREDITS);
-  const cacheKey = `${apiKey.length}:${apiKey.slice(0, 6)}:${maxCredits}`;
-  if (!fetchFn && cachedService && cachedServiceKey === cacheKey) {
-    return cachedService;
-  }
-  const service = createCoinGeckoService({
+  return createCoinGeckoService({
     apiKey,
     maxCredits,
+    maxTrendingTokens: WORKER_MAX_TRENDING_TOKENS,
+    seedConcurrency: WORKER_SEED_CONCURRENCY,
     fetchFn,
   });
-  if (!fetchFn) {
-    cachedService = service;
-    cachedServiceKey = cacheKey;
-  }
-  return service;
 }
 
 export async function handleWorkerScheduled(
   env: WorkerEnv,
   options?: { readonly fetchFn?: FetchLike },
 ): Promise<void> {
-  const service = resolveService(env, options?.fetchFn);
+  const service = createWorkerService(env, options?.fetchFn);
   const snapshot = await service.refreshSeed();
   await writeGlobalCache(env, FLOORS_CACHE_KEY, JSON.stringify(snapshot), FLOORS_TTL_SECONDS);
 }
@@ -248,19 +240,26 @@ export async function handleWorkerRequest(
     return jsonResponse({ error: 'Method not allowed' }, 405);
   }
 
-  const service = resolveService(env, options?.fetchFn);
+  const service = createWorkerService(env, options?.fetchFn);
 
   if (pathname === '/api/health') {
     const stats = service.getStats();
+    const storedFloors = await readGlobalCache(env, FLOORS_CACHE_KEY);
+    let seededAt = stats.seededAt;
+    if (storedFloors) {
+      try {
+        const parsed = JSON.parse(storedFloors) as { seededAt?: unknown };
+        if (typeof parsed.seededAt === 'number' && Number.isFinite(parsed.seededAt)) {
+          seededAt = parsed.seededAt;
+        }
+      } catch {}
+    }
     return jsonResponse({
       ok: true,
       mode: stats.mode,
       cacheBound: Boolean(env.BLEP_CACHE),
-      creditsSpent: stats.creditsSpent,
-      cachedProfiles: stats.cachedProfiles,
-      cachedDetails: stats.cachedDetails,
-      cachedTokens: stats.cachedTokens,
-      seededAt: stats.seededAt,
+      cacheWarm: Boolean(storedFloors),
+      seededAt,
     });
   }
 
@@ -278,7 +277,7 @@ export async function handleWorkerRequest(
     }
     const snapshot = await service.getFloorsSnapshot();
     const serialized = JSON.stringify(snapshot);
-    runInBackground(writeGlobalCache(env, FLOORS_CACHE_KEY, serialized, FLOORS_TTL_SECONDS));
+    await writeGlobalCache(env, FLOORS_CACHE_KEY, serialized, FLOORS_TTL_SECONDS);
     return rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
   }
 

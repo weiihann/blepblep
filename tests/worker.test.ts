@@ -69,7 +69,7 @@ describe('Cloudflare Worker adapter with SQLite Durable Object cache', () => {
     await handleWorkerScheduled(env, { fetchFn: mockFetch });
     expect(mockCache.rows.has('floors:latest')).toBe(true);
     const callsAfterCron = outboundCalls;
-    expect(callsAfterCron).toBe(2);
+    expect(callsAfterCron).toBe(1);
 
     const res1 = await handleWorkerRequest(
       new Request('https://blepblep.workers.dev/api/floors'),
@@ -86,6 +86,90 @@ describe('Cloudflare Worker adapter with SQLite Durable Object cache', () => {
     expect(res1.status).toBe(200);
     expect(res2.status).toBe(200);
     expect(outboundCalls).toBe(callsAfterCron);
+  });
+
+  test('caps simultaneous outbound fetches at 5, writes floors before returning, and reports cacheWarm on health', async () => {
+    const mockCache = createMockCacheNamespace();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let tokenCalls = 0;
+
+    const pools = Array.from({ length: 20 }, (_, i) => {
+      const suffix = String(i + 10).padStart(2, '0');
+      const addr = `1111111111111111111111111111111111111111${suffix}`;
+      return {
+        id: `solana_pool_${i}`,
+        attributes: {
+          name: `TOK${i} / SOL`,
+          price_change_percentage: { h24: '12.5' },
+          volume_usd: { h24: '50000' },
+        },
+        relationships: {
+          base_token: { data: { id: `solana_${addr}` } },
+        },
+      };
+    });
+
+    const mockFetch = async (input: string | URL | Request): Promise<Response> => {
+      inFlight += 1;
+      if (inFlight > peakInFlight) {
+        peakInFlight = inFlight;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      try {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.includes('/trending_pools')) {
+          return new Response(JSON.stringify({ data: pools, included: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        tokenCalls += 1;
+        return new Response(JSON.stringify({ data: { attributes: { traders: [] } } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const env = {
+      COINGECKO_API_KEY: 'test-key',
+      BLEP_CACHE: mockCache.ns,
+    };
+
+    const healthBefore = (await (
+      await handleWorkerRequest(new Request('https://blepblep.workers.dev/api/health'), env)
+    ).json()) as { cacheWarm: boolean; seededAt: number };
+    expect(healthBefore.cacheWarm).toBe(false);
+    expect(healthBefore.seededAt).toBe(0);
+
+    const coldRes = await handleWorkerRequest(
+      new Request('https://blepblep.workers.dev/api/floors'),
+      env,
+      undefined,
+      { fetchFn: mockFetch },
+    );
+    expect(coldRes.status).toBe(200);
+    expect(peakInFlight).toBeLessThanOrEqual(5);
+    expect(tokenCalls).toBe(14);
+    expect(mockCache.rows.has('floors:latest')).toBe(true);
+
+    const healthAfter = (await (
+      await handleWorkerRequest(new Request('https://blepblep.workers.dev/api/health'), env)
+    ).json()) as { cacheWarm: boolean; seededAt: number };
+    expect(healthAfter.cacheWarm).toBe(true);
+    expect(healthAfter.seededAt).toBeGreaterThan(0);
+
+    const warmRes = await handleWorkerRequest(
+      new Request('https://blepblep.workers.dev/api/floors'),
+      env,
+      undefined,
+      { fetchFn: mockFetch },
+    );
+    expect(warmRes.status).toBe(200);
+    expect(tokenCalls).toBe(14);
   });
 
   test('caches per-wallet lookups globally in BlepCache and delegates non-API routes to ASSETS', async () => {

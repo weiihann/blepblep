@@ -29,6 +29,7 @@ export const CACHE_TTL_MS = 60 * 60 * 1000;
 export const SEED_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_CREDITS = 5_000;
 const MAX_TRENDING_TOKENS = 34;
+const DEFAULT_SEED_CONCURRENCY = 5;
 const MIN_NPCS_PER_FLOOR = 5;
 const MAX_NPCS_PER_FLOOR = 100;
 const AUTOMATED_TRADE_THRESHOLD = 1_000;
@@ -86,61 +87,6 @@ const integerValueSchema = z
     const parsed = typeof value === 'number' ? value : Number(value);
     return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
   });
-
-const trendingPoolsResponseSchema = z.object({
-  data: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        attributes: z
-          .object({
-            name: z.string().optional(),
-            price_change_percentage: z
-              .object({
-                h24: numericValueSchema.optional(),
-              })
-              .optional(),
-            volume_usd: z
-              .object({
-                h24: numericValueSchema.optional(),
-              })
-              .optional(),
-          })
-          .optional(),
-        relationships: z
-          .object({
-            base_token: z
-              .object({
-                data: z
-                  .object({
-                    id: z.string(),
-                  })
-                  .nullable()
-                  .optional(),
-              })
-              .optional(),
-          })
-          .optional(),
-      }),
-    )
-    .default([]),
-  included: z
-    .array(
-      z.object({
-        id: z.string(),
-        type: z.string().optional(),
-        attributes: z
-          .object({
-            address: z.string().optional(),
-            name: z.string().optional(),
-            symbol: z.string().optional(),
-          })
-          .optional(),
-      }),
-    )
-    .optional()
-    .default([]),
-});
 
 interface ParsedTopTrader {
   readonly address: string;
@@ -1314,6 +1260,8 @@ export type FetchLike = (input: string | URL | Request, init?: RequestInit) => P
 export interface CoinGeckoServiceOptions {
   readonly apiKey?: string;
   readonly maxCredits?: number;
+  readonly maxTrendingTokens?: number;
+  readonly seedConcurrency?: number;
   readonly fetchFn?: FetchLike;
   readonly nowFn?: () => number;
   readonly baseUrl?: string;
@@ -1348,6 +1296,18 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     typeof options.maxCredits === 'number' && Number.isFinite(options.maxCredits) && options.maxCredits >= 0
       ? Math.floor(options.maxCredits)
       : DEFAULT_MAX_CREDITS;
+  const maxTrendingTokens =
+    typeof options.maxTrendingTokens === 'number' &&
+    Number.isFinite(options.maxTrendingTokens) &&
+    options.maxTrendingTokens > 0
+      ? Math.min(40, Math.floor(options.maxTrendingTokens))
+      : MAX_TRENDING_TOKENS;
+  const seedConcurrency =
+    typeof options.seedConcurrency === 'number' &&
+    Number.isFinite(options.seedConcurrency) &&
+    options.seedConcurrency > 0
+      ? Math.min(10, Math.floor(options.seedConcurrency))
+      : DEFAULT_SEED_CONCURRENCY;
   const fetchFn: FetchLike = options.fetchFn ?? fetch;
   const nowFn: () => number = options.nowFn ?? (() => Date.now());
   const baseUrl = (options.baseUrl ?? COINGECKO_BASE_URL).replace(/\/+$/, '');
@@ -1405,21 +1365,35 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
   }
 
   function extractTrendingTokens(raw: unknown): TrendingPoolSummary[] {
-    const parsed = trendingPoolsResponseSchema.safeParse(raw);
-    if (!parsed.success) {
+    if (!raw || typeof raw !== 'object') {
       return [];
     }
+    const rawObj = raw as { data?: unknown; included?: unknown };
+    const pools = Array.isArray(rawObj.data) ? rawObj.data : [];
+    const included = Array.isArray(rawObj.included) ? rawObj.included : [];
 
     const tokenMetaById = new Map<string, { address: string; symbol: string; name: string }>();
-    for (const item of parsed.data.included) {
-      if (item.type && item.type !== 'token') {
+    for (const item of included) {
+      if (!item || typeof item !== 'object') {
         continue;
       }
-      const address = item.attributes?.address ?? stripNetworkPrefix(item.id);
-      const symbol = (item.attributes?.symbol ?? '').trim();
-      const name = (item.attributes?.name ?? symbol).trim();
+      const entry = item as {
+        id?: unknown;
+        type?: unknown;
+        attributes?: { address?: unknown; name?: unknown; symbol?: unknown };
+      };
+      if (typeof entry.id !== 'string') {
+        continue;
+      }
+      if (typeof entry.type === 'string' && entry.type !== 'token') {
+        continue;
+      }
+      const attrs = entry.attributes && typeof entry.attributes === 'object' ? entry.attributes : null;
+      const address = parseOptionalStr(attrs?.address) ?? stripNetworkPrefix(entry.id);
+      const symbol = (parseOptionalStr(attrs?.symbol) ?? '').trim();
+      const name = (parseOptionalStr(attrs?.name) ?? symbol).trim();
       if (address) {
-        tokenMetaById.set(item.id, {
+        tokenMetaById.set(entry.id, {
           address,
           symbol: symbol || shortAddress(address),
           name: name || symbol || shortAddress(address),
@@ -1430,11 +1404,24 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     const seenMints = new Set<string>();
     const results: TrendingPoolSummary[] = [];
 
-    for (const pool of parsed.data.data) {
-      if (results.length >= MAX_TRENDING_TOKENS) {
+    for (const pool of pools) {
+      if (results.length >= maxTrendingTokens) {
         break;
       }
-      const baseTokenId = pool.relationships?.base_token?.data?.id;
+      if (!pool || typeof pool !== 'object') {
+        continue;
+      }
+      const poolObj = pool as {
+        attributes?: {
+          name?: unknown;
+          price_change_percentage?: { h24?: unknown };
+          volume_usd?: { h24?: unknown };
+        };
+        relationships?: {
+          base_token?: { data?: { id?: unknown } | null };
+        };
+      };
+      const baseTokenId = parseOptionalStr(poolObj.relationships?.base_token?.data?.id);
       if (!baseTokenId) {
         continue;
       }
@@ -1444,7 +1431,8 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
         continue;
       }
 
-      const poolNameBase = pool.attributes?.name?.split('/')[0]?.trim() ?? '';
+      const poolName = parseOptionalStr(poolObj.attributes?.name) ?? '';
+      const poolNameBase = poolName.split('/')[0]?.trim() ?? '';
       const symbol = includedToken?.symbol ?? (poolNameBase || shortAddress(tokenAddress));
       const name = includedToken?.name ?? symbol;
 
@@ -1457,8 +1445,8 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
         tokenAddress,
         symbol,
         name,
-        priceChange24hPct: pool.attributes?.price_change_percentage?.h24 ?? 0,
-        volume24hUsd: pool.attributes?.volume_usd?.h24 ?? 0,
+        priceChange24hPct: parseFiniteNum(poolObj.attributes?.price_change_percentage?.h24) ?? 0,
+        volume24hUsd: parseFiniteNum(poolObj.attributes?.volume_usd?.h24) ?? 0,
       });
     }
 
@@ -1512,11 +1500,16 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       return sampleState;
     }
 
-    const [page1Outcome, page2Outcome] = await Promise.all([
+    const pageRequests: Promise<FetchOutcome>[] = [
       requestJson('/onchain/networks/solana/trending_pools?page=1&include=base_token'),
-      requestJson('/onchain/networks/solana/trending_pools?page=2&include=base_token'),
-    ]);
-    if (!page1Outcome.ok && !page2Outcome.ok) {
+    ];
+    if (maxTrendingTokens > 20) {
+      pageRequests.push(
+        requestJson('/onchain/networks/solana/trending_pools?page=2&include=base_token'),
+      );
+    }
+    const pageOutcomes = await Promise.all(pageRequests);
+    if (pageOutcomes.every((outcome) => !outcome.ok)) {
       if (seedState) {
         return seedState;
       }
@@ -1527,12 +1520,12 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
 
     const seenSeedMints = new Set<string>();
     const trendingPools: TrendingPoolSummary[] = [];
-    for (const outcome of [page1Outcome, page2Outcome]) {
+    for (const outcome of pageOutcomes) {
       if (!outcome.ok) {
         continue;
       }
       for (const token of extractTrendingTokens(outcome.data)) {
-        if (trendingPools.length >= MAX_TRENDING_TOKENS) {
+        if (trendingPools.length >= maxTrendingTokens) {
           break;
         }
         if (seenSeedMints.has(token.tokenAddress)) {
@@ -1552,13 +1545,12 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     }
 
     const liveByWallet = new Map<string, NpcTrader>();
-    const SEED_CONCURRENCY = 8;
 
-    for (let i = 0; i < trendingPools.length; i += SEED_CONCURRENCY) {
+    for (let i = 0; i < trendingPools.length; i += seedConcurrency) {
       if (creditsSpent >= maxCredits) {
         break;
       }
-      const batch = trendingPools.slice(i, i + SEED_CONCURRENCY);
+      const batch = trendingPools.slice(i, i + seedConcurrency);
       const batchResults = await Promise.all(
         batch.map(async (token) => {
           const outcome = await requestJson(
