@@ -63,16 +63,18 @@ function buildLoupePayload(target: StageInspectTarget): LoupePayload {
     const floor = FLOORS[npc.floorId];
     return {
       key: `npc:${npc.wallet}:${npc.floorId}`,
-      eyebrow: `${floor.code} ${floor.name.toUpperCase()} · ${npc.source === 'live-coingecko' ? 'COINGECKO NPC' : 'SAMPLE NPC'}`,
+      eyebrow: `${floor.code} ${floor.name.toUpperCase()} · ${npc.isSample ? 'DEMO PLACEHOLDER' : 'COINGECKO LIVE NPC'}`,
       title: npc.displayName,
-      badge: formatSignedUsd(npc.realizedPnlUsd),
-      badgeTone: pnlBadgeTone(npc.realizedPnlUsd),
+      badge: npc.isSample ? `DEMO · ${formatSignedUsd(npc.realizedPnlUsd)}` : formatSignedUsd(npc.realizedPnlUsd),
+      badgeTone: npc.isSample ? 'warning' : pnlBadgeTone(npc.realizedPnlUsd),
       lines: [
-        { label: 'Wallet', value: shortAddress(npc.wallet) },
+        { label: 'Wallet', value: npc.isSample ? 'Demo character' : shortAddress(npc.wallet) },
         { label: 'Token', value: `${npc.tokenSymbol} (${npc.tokenName})` },
         { label: 'Trades', value: `${npc.buys}B / ${npc.sells}S${npc.isAutomated ? ' · Auto' : ''}` },
       ],
-      hint: 'Click to load live holdings & recent swaps',
+      hint: npc.isSample
+        ? 'Demo placeholder · Paste any Solana wallet for live CoinGecko data'
+        : 'Click to load live holdings & recent swaps',
     };
   }
 

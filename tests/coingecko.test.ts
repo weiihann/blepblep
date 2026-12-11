@@ -500,6 +500,7 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
       expect(snapshot.npcsByFloor[floorId].length).toBeGreaterThanOrEqual(4);
       for (const npc of snapshot.npcsByFloor[floorId]) {
         expect(npc.source).toBe('sample');
+        expect(npc.isSample).toBe(true);
         expect(parseSolanaAddress(npc.wallet)).not.toBeNull();
       }
     }
@@ -508,7 +509,9 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
     const detail = await service.lookupWalletDetail(WHALE_HUMAN);
     expect(fetchCalls).toBe(0);
     expect(profile.source).toBe('sample');
+    expect(profile.isSample).toBe(true);
     expect(detail.profile.wallet).toBe(WHALE_HUMAN);
-    expect(detail.balances.length).toBeGreaterThan(0);
+    expect(detail.balances).toEqual([]);
+    expect(detail.recentSwaps).toEqual([]);
   });
 });

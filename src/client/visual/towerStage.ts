@@ -1931,6 +1931,18 @@ export class TowerStage {
           this.theme,
         );
 
+        if (npc.isSample) {
+          drawStenciledTag(ctx, item.x, item.y + 34 * item.scale, 'DEMO', this.theme, {
+            bgColor: '#FEF3C7',
+            textColor: '#92400E',
+            borderColor: '#D97706',
+            fontSize: 8.5,
+            paddingX: 5,
+            paddingY: 2,
+            bold: true,
+          });
+        }
+
         this.hitRegions.push({
           key: item.key,
           rect: {

@@ -305,6 +305,7 @@ export interface NpcTrader {
   readonly seed: number;
   readonly explorerUrl: string;
   readonly source: TraderSource;
+  readonly isSample: boolean;
 }
 
 export interface WalletProfile {
@@ -323,6 +324,7 @@ export interface WalletProfile {
   readonly explorerUrl: string;
   readonly cachedAt: number;
   readonly source: TraderSource;
+  readonly isSample: boolean;
 }
 
 export interface WalletDetail {

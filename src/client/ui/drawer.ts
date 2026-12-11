@@ -277,7 +277,8 @@ export class WalletDrawerController {
 
     const head = this.buildHeader({
       eyebrow: `${floor.code} · ${floor.name} (${floor.rangeLabel})`,
-      sourceLabel: profile.source === 'live-coingecko' ? 'CoinGecko Live' : 'Sample Trader',
+      sourceLabel: profile.isSample ? 'Demo Placeholder' : 'CoinGecko Live',
+      isSample: profile.isSample,
       title: profile.displayName,
       badgeText: `${floor.code} · ${floor.name}`,
       badgeColor: floor.accentHex,
@@ -290,6 +291,15 @@ export class WalletDrawerController {
 
     const perf = this.buildPerf();
     const scroll = createEl('div', 'ticket-scroll');
+
+    if (profile.isSample) {
+      const demoNotice = createEl(
+        'div',
+        'drawer-demo-notice',
+        'Demo placeholder. CoinGecko top_traders returns profitable wallets only, so unfilled Basement or Lobby slots use demo critters with no fabricated holdings or swaps. Paste any real Solana wallet above for live CoinGecko data.',
+      );
+      scroll.appendChild(demoNotice);
+    }
 
     const summarySection = createEl('section', 'ticket-section');
     const summaryHead = createEl('div', 'ticket-section-head');
@@ -488,6 +498,7 @@ export class WalletDrawerController {
   private buildHeader(params: {
     readonly eyebrow: string;
     readonly sourceLabel: string;
+    readonly isSample?: boolean;
     readonly title: string;
     readonly badgeText: string;
     readonly badgeColor: string;
@@ -501,9 +512,13 @@ export class WalletDrawerController {
 
     const top = createEl('div', 'ticket-stub-top');
     const leftMeta = createEl('div', 'drawer-eyebrow-group');
+    const sourcePill = createEl('span', 'drawer-source-pill', params.sourceLabel);
+    if (params.isSample) {
+      sourcePill.dataset.sample = 'true';
+    }
     leftMeta.append(
       createEl('span', 'ticket-eyebrow', params.eyebrow),
-      createEl('span', 'drawer-source-pill', params.sourceLabel),
+      sourcePill,
     );
 
     const closeBtn = createEl('button', 'ticket-close', 'ESC ×');
@@ -528,7 +543,10 @@ export class WalletDrawerController {
     addrCode.title = params.wallet;
 
     const actions = createEl('div', 'drawer-wallet-actions');
-    actions.append(createCopyButton(params.wallet), createSolscanLink(params.explorerUrl));
+    actions.append(createCopyButton(params.wallet));
+    if (!params.isSample) {
+      actions.append(createSolscanLink(params.explorerUrl));
+    }
     walletRow.append(addrCode, actions);
 
     head.append(top, titleRow, subtitle, walletRow);

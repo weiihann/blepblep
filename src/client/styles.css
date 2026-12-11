@@ -1207,6 +1207,23 @@ input:focus-visible,
   flex: none;
 }
 
+.drawer-source-pill[data-sample='true'] {
+  background-color: #FEF3C7;
+  border-color: #D97706;
+  color: #92400E;
+}
+
+.drawer-demo-notice {
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background-color: #FEF3C7;
+  border: 1px solid #F59E0B;
+  color: #78350F;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .ticket-close {
   height: 26px;
   padding: 0 9px;

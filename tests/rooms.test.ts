@@ -54,6 +54,7 @@ function makeProfile(rawWallet: string, realizedPnlUsd: number): WalletProfile {
     explorerUrl: `https://solscan.io/account/${wallet}`,
     cachedAt: 1_750_000_000_000,
     source: 'live-coingecko',
+    isSample: false,
   };
 }
 

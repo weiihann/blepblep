@@ -712,6 +712,7 @@ function sampleSeedToNpc(seed: SampleTraderSeed): NpcTrader {
     seed: style.seed,
     explorerUrl: explorerUrlFor(wallet),
     source: 'sample',
+    isSample: true,
   };
 }
 
@@ -783,6 +784,7 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
         explorerUrl: sampleNpc.explorerUrl,
         cachedAt: now,
         source: 'sample',
+        isSample: true,
       },
       tokenStats: sorted,
     };
@@ -835,6 +837,7 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
       explorerUrl: explorerUrlFor(wallet),
       cachedAt: now,
       source: 'sample',
+      isSample: true,
     },
     tokenStats: sorted,
   };
@@ -845,71 +848,13 @@ function buildSampleDetail(
   tokenStats: readonly TokenHighlight[],
   now: number,
 ): WalletDetail {
-  const top = tokenStats[0] ?? {
-    address: SAMPLE_TRENDING_POOLS[0]!.tokenAddress,
-    symbol: SAMPLE_TRENDING_POOLS[0]!.symbol,
-    name: SAMPLE_TRENDING_POOLS[0]!.name,
-    realizedPnlUsd: profile.realizedPnlUsd,
-    buys: 5,
-    sells: 4,
-  };
-  const baseValue = Math.max(250, Math.round(Math.abs(profile.realizedPnlUsd) * 0.35 + 450));
-  const solValue = Math.round(baseValue * 0.55);
-  const tokenValue = Math.round(baseValue * 0.45);
-
-  const balances: WalletBalanceRow[] = [
-    {
-      address: 'So11111111111111111111111111111111111111112',
-      symbol: 'SOL',
-      name: 'Wrapped SOL',
-      balance: Number((solValue / 150).toFixed(3)),
-      valueUsd: solValue,
-      priceUsd: 150,
-      h24ChangePct: 3.2,
-    },
-    {
-      address: top.address,
-      symbol: top.symbol,
-      name: top.name,
-      balance: Number((tokenValue / 0.85).toFixed(2)),
-      valueUsd: tokenValue,
-      priceUsd: 0.85,
-      h24ChangePct: 11.4,
-    },
-  ];
-
-  const recentSwaps: WalletSwapRow[] = [
-    {
-      txHash: `sample_${profile.seed.toString(16)}_1`,
-      timestamp: new Date(now - 22 * 60 * 1000).toISOString(),
-      kind: 'sell',
-      poolDex: 'raydium',
-      volumeUsd: Math.round(tokenValue * 0.6),
-      fromTokenAddress: top.address,
-      toTokenAddress: 'So11111111111111111111111111111111111111112',
-      fromAmount: Number(((tokenValue * 0.6) / 0.85).toFixed(2)),
-      toAmount: Number(((tokenValue * 0.6) / 150).toFixed(3)),
-    },
-    {
-      txHash: `sample_${profile.seed.toString(16)}_2`,
-      timestamp: new Date(now - 95 * 60 * 1000).toISOString(),
-      kind: 'buy',
-      poolDex: 'orca',
-      volumeUsd: Math.round(tokenValue * 0.8),
-      fromTokenAddress: 'So11111111111111111111111111111111111111112',
-      toTokenAddress: top.address,
-      fromAmount: Number(((tokenValue * 0.8) / 150).toFixed(3)),
-      toAmount: Number(((tokenValue * 0.8) / 0.85).toFixed(2)),
-    },
-  ];
-
   return {
     profile,
-    totalBalanceUsd: solValue + tokenValue,
-    totalHoldings: balances.length,
-    balances,
+    totalBalanceUsd: 0,
+    totalHoldings: 0,
+    balances: [],
     tokenStats,
-    recentSwaps,
+    recentSwaps: [],
     cachedAt: now,
   };
 }
@@ -956,7 +901,7 @@ function buildPresets(
     }
     const floor = FLOORS[floorId];
     presets.push({
-      label: floor.name,
+      label: chosen.isSample ? `${floor.name} · Demo` : floor.name,
       wallet: chosen.wallet,
       floorHint: floorId,
     });
@@ -1215,7 +1160,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
         break;
       }
       const tradersOutcome = await requestJson(
-        `/onchain/networks/solana/tokens/${encodeURIComponent(token.tokenAddress)}/top_traders?traders=10&sort=realized_pnl_usd_desc`,
+        `/onchain/networks/solana/tokens/${encodeURIComponent(token.tokenAddress)}/top_traders?traders=50&sort=realized_pnl_usd_desc`,
       );
       if (!tradersOutcome.ok) {
         continue;
@@ -1262,6 +1207,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
           seed: style.seed,
           explorerUrl: explorerUrlFor(wallet, trader.explorer_url),
           source: 'live-coingecko',
+          isSample: false,
         };
 
         const existing = liveByWallet.get(wallet);
@@ -1401,6 +1347,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
           explorerUrl: explorerUrlFor(wallet),
           cachedAt: now,
           source: 'live-coingecko',
+          isSample: false,
         };
         const entry: CachedProfileEntry = {
           profile: zeroProfile,
@@ -1467,6 +1414,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       explorerUrl: explorerUrlFor(wallet),
       cachedAt: now,
       source: 'live-coingecko',
+      isSample: false,
     };
 
     const entry: CachedProfileEntry = {
