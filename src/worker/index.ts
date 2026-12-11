@@ -49,7 +49,7 @@ export interface ScheduledControllerLike {
 }
 
 const DEFAULT_MAX_CREDITS = 5_000;
-const WORKER_MAX_TRENDING_TOKENS = 14;
+const WORKER_MAX_TRENDING_TOKENS = 34;
 const WORKER_SEED_CONCURRENCY = 5;
 const EDGE_CACHE_SECONDS = 3_600;
 const FLOORS_CACHE_KEY = 'floors:latest';

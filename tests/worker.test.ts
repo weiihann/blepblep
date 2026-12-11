@@ -69,7 +69,7 @@ describe('Cloudflare Worker adapter with SQLite Durable Object cache', () => {
     await handleWorkerScheduled(env, { fetchFn: mockFetch });
     expect(mockCache.rows.has('floors:latest')).toBe(true);
     const callsAfterCron = outboundCalls;
-    expect(callsAfterCron).toBe(1);
+    expect(callsAfterCron).toBe(2);
 
     const res1 = await handleWorkerRequest(
       new Request('https://blepblep.workers.dev/api/floors'),
@@ -153,7 +153,7 @@ describe('Cloudflare Worker adapter with SQLite Durable Object cache', () => {
     );
     expect(coldRes.status).toBe(200);
     expect(peakInFlight).toBeLessThanOrEqual(5);
-    expect(tokenCalls).toBe(14);
+    expect(tokenCalls).toBe(20);
     expect(mockCache.rows.has('floors:latest')).toBe(true);
 
     const healthAfter = (await (
@@ -169,7 +169,7 @@ describe('Cloudflare Worker adapter with SQLite Durable Object cache', () => {
       { fetchFn: mockFetch },
     );
     expect(warmRes.status).toBe(200);
-    expect(tokenCalls).toBe(14);
+    expect(tokenCalls).toBe(20);
   });
 
   test('caches per-wallet lookups globally in BlepCache and delegates non-API routes to ASSETS', async () => {
