@@ -142,34 +142,87 @@ const trendingPoolsResponseSchema = z.object({
     .default([]),
 });
 
-const topTradersResponseSchema = z.object({
-  data: z
-    .object({
-      attributes: z
-        .object({
-          traders: z
-            .array(
-              z.object({
-                address: z.string(),
-                label: z.string().nullable().optional(),
-                realized_pnl_usd: numericValueSchema.optional(),
-                unrealized_pnl_usd: numericValueSchema.optional(),
-                total_buy_usd: numericValueSchema.optional(),
-                total_sell_usd: numericValueSchema.optional(),
-                average_buy_price_usd: numericValueSchema.optional(),
-                average_sell_price_usd: numericValueSchema.optional(),
-                token_balance: numericValueSchema.optional(),
-                total_buy_count: integerValueSchema.optional(),
-                total_sell_count: integerValueSchema.optional(),
-                explorer_url: z.string().nullable().optional(),
-              }),
-            )
-            .default([]),
-        })
-        .optional(),
-    })
-    .optional(),
-});
+interface ParsedTopTrader {
+  readonly address: string;
+  readonly label: string | null;
+  readonly realized_pnl_usd: number | null;
+  readonly unrealized_pnl_usd: number | null;
+  readonly total_buy_usd: number | null;
+  readonly total_sell_usd: number | null;
+  readonly average_buy_price_usd: number | null;
+  readonly average_sell_price_usd: number | null;
+  readonly token_balance: number | null;
+  readonly total_buy_count: number;
+  readonly total_sell_count: number;
+  readonly explorer_url: string | null;
+}
+
+function parseFiniteNum(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function parseNonNegInt(value: unknown): number {
+  const num = parseFiniteNum(value);
+  return num !== null && num > 0 ? Math.trunc(num) : 0;
+}
+
+function parseOptionalStr(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function parseTopTradersPayload(raw: unknown): ParsedTopTrader[] {
+  if (!raw || typeof raw !== 'object') {
+    return [];
+  }
+  const data = (raw as { data?: unknown }).data;
+  if (!data || typeof data !== 'object') {
+    return [];
+  }
+  const attributes = (data as { attributes?: unknown }).attributes;
+  if (!attributes || typeof attributes !== 'object') {
+    return [];
+  }
+  const traders = (attributes as { traders?: unknown }).traders;
+  if (!Array.isArray(traders)) {
+    return [];
+  }
+  const out: ParsedTopTrader[] = [];
+  for (const row of traders) {
+    if (!row || typeof row !== 'object') {
+      continue;
+    }
+    const r = row as Record<string, unknown>;
+    if (typeof r.address !== 'string') {
+      continue;
+    }
+    out.push({
+      address: r.address,
+      label: parseOptionalStr(r.label),
+      realized_pnl_usd: parseFiniteNum(r.realized_pnl_usd),
+      unrealized_pnl_usd: parseFiniteNum(r.unrealized_pnl_usd),
+      total_buy_usd: parseFiniteNum(r.total_buy_usd),
+      total_sell_usd: parseFiniteNum(r.total_sell_usd),
+      average_buy_price_usd: parseFiniteNum(r.average_buy_price_usd),
+      average_sell_price_usd: parseFiniteNum(r.average_sell_price_usd),
+      token_balance: parseFiniteNum(r.token_balance),
+      total_buy_count: parseNonNegInt(r.total_buy_count),
+      total_sell_count: parseNonNegInt(r.total_sell_count),
+      explorer_url: parseOptionalStr(r.explorer_url),
+    });
+  }
+  return out;
+}
 
 const tokenInfoResponseSchema = z.object({
   data: z
@@ -1141,10 +1194,6 @@ interface SeedState {
   readonly source: TraderSource;
 }
 
-type ParsedTopTrader = NonNullable<
-  NonNullable<z.infer<typeof topTradersResponseSchema>['data']>['attributes']
->['traders'][number];
-
 function parseTopTraderToNpc(
   trader: ParsedTopTrader,
   token: { readonly tokenAddress: string; readonly symbol: string; readonly name: string },
@@ -1524,12 +1573,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
           continue;
         }
 
-        const parsed = topTradersResponseSchema.safeParse(tradersOutcome.data);
-        if (!parsed.success) {
-          continue;
-        }
-
-        const traders = parsed.data.data?.attributes?.traders ?? [];
+        const traders = parseTopTradersPayload(tradersOutcome.data);
         for (const trader of traders) {
           const candidate = parseTopTraderToNpc(trader, token);
           if (!candidate) {
@@ -1992,10 +2036,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       return buildSampleTokenSpotlight(tokenAddress, now, trendingMeta);
     }
 
-    const parsedTraders = topTradersResponseSchema.safeParse(tradersOutcome.data);
-    const rawTraders = parsedTraders.success
-      ? (parsedTraders.data.data?.attributes?.traders ?? [])
-      : [];
+    const rawTraders = parseTopTradersPayload(tradersOutcome.data);
     const byWallet = new Map<string, NpcTrader>();
     for (const rawTrader of rawTraders) {
       const npc = parseTopTraderToNpc(rawTrader, {
