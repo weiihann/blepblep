@@ -1,14 +1,17 @@
 import {
-  canChatOnFloor,
   FLOOR_IDS,
   FLOORS,
+  formatPriceUsd,
+  formatRoiPct,
   formatSignedUsd,
+  formatUsd,
   MAX_HANDLE_LENGTH,
   parseFloorId,
   parseSolanaAddress,
   sanitizeText,
   shortAddress,
   type FloorId,
+  type NpcTrader,
   type OnlinePlayer,
   type ServerWsMessage,
   type SolanaAddress,
@@ -61,33 +64,38 @@ function buildLoupePayload(target: StageInspectTarget): LoupePayload {
   if (target.kind === 'npc') {
     const { npc } = target;
     const floor = FLOORS[npc.floorId];
+    const roiText = formatRoiPct(npc.roiPct);
     return {
       key: `npc:${npc.wallet}:${npc.floorId}`,
-      eyebrow: `${floor.code} ${floor.name.toUpperCase()} · ${npc.isSample ? 'DEMO PLACEHOLDER' : 'COINGECKO LIVE NPC'}`,
+      eyebrow: `${floor.code} ${floor.name.toUpperCase()} · ${npc.isSample ? 'DEMO PLACEHOLDER' : npc.archetype.toUpperCase()}`,
       title: npc.displayName,
       badge: npc.isSample ? `DEMO · ${formatSignedUsd(npc.realizedPnlUsd)}` : formatSignedUsd(npc.realizedPnlUsd),
       badgeTone: npc.isSample ? 'warning' : pnlBadgeTone(npc.realizedPnlUsd),
       lines: [
-        { label: 'Wallet', value: npc.isSample ? 'Demo character' : shortAddress(npc.wallet) },
-        { label: 'Token', value: `${npc.tokenSymbol} (${npc.tokenName})` },
-        { label: 'Trades', value: `${npc.buys}B / ${npc.sells}S${npc.isAutomated ? ' · Auto' : ''}` },
+        { label: 'Token', value: `${npc.tokenSymbol} · ROI ${roiText}` },
+        { label: 'Volume', value: `Buy ${formatUsd(npc.totalBuyUsd)} · Sell ${formatUsd(npc.totalSellUsd)}` },
+        {
+          label: 'Avg Entry/Exit',
+          value: `${formatPriceUsd(npc.avgBuyPriceUsd)} / ${formatPriceUsd(npc.avgSellPriceUsd)}`,
+        },
+        { label: 'Trades', value: `${npc.buys}B / ${npc.sells}S · ${npc.archetype}` },
       ],
       hint: npc.isSample
         ? 'Demo placeholder · Paste any Solana wallet for live CoinGecko data'
-        : 'Click to load live holdings & recent swaps',
+        : 'Click for full multi-token PnL, holdings & swaps',
     };
   }
 
   const { player, isSelf } = target;
   const earned = FLOORS[player.earnedFloor];
   return {
-    key: `player:${player.sessionId}:${player.viewingFloor}:${player.isSpectator ? 's' : 'p'}`,
+    key: `player:${player.sessionId}:${player.viewingFloor}`,
     eyebrow: isSelf
       ? `YOU · EARNED ${earned.code} ${earned.name.toUpperCase()}`
       : `ONLINE TRADER · EARNED ${earned.code}`,
     title: player.handle,
-    badge: player.isSpectator ? 'SPECTATING' : formatSignedUsd(player.realizedPnlUsd),
-    badgeTone: player.isSpectator ? 'warning' : pnlBadgeTone(player.realizedPnlUsd),
+    badge: formatSignedUsd(player.realizedPnlUsd),
+    badgeTone: pnlBadgeTone(player.realizedPnlUsd),
     lines: [
       { label: 'Wallet', value: shortAddress(player.wallet) },
       { label: 'Realized', value: formatSignedUsd(player.realizedPnlUsd) },
@@ -131,7 +139,6 @@ function makeOfflineSelfPlayer(
     handle,
     earnedFloor: profile.earnedFloor,
     viewingFloor,
-    isSpectator: !canChatOnFloor(profile.earnedFloor, viewingFloor),
     realizedPnlUsd: profile.realizedPnlUsd,
     topTokenSymbol: profile.topToken?.symbol ?? null,
     species: profile.species,
@@ -140,8 +147,6 @@ function makeOfflineSelfPlayer(
     seed: profile.seed,
     x: 0.45,
     facing: 1,
-    lastChat: null,
-    lastChatAt: 0,
     lastActionAt: 0,
   };
 }
@@ -151,7 +156,7 @@ function bootstrap(): void {
   const hudTopEl = requireEl<HTMLElement>('hud-top');
   const floorBarEl = requireEl<HTMLElement>('floor-bar');
   const floorBannerEl = requireEl<HTMLElement>('floor-banner');
-  const chatDockEl = requireEl<HTMLElement>('chat-dock');
+  const rosterPanelEl = requireEl<HTMLElement>('roster-panel');
   const loupeEl = requireEl<HTMLElement>('loupe');
   const drawerScrimEl = requireEl<HTMLElement>('drawer-scrim');
   const walletDrawerEl = requireEl<HTMLElement>('wallet-drawer');
@@ -213,7 +218,7 @@ function bootstrap(): void {
       const floorId = target.kind === 'npc' ? target.npc.floorId : target.player.earnedFloor;
       const subtitle =
         target.kind === 'npc'
-          ? `${target.npc.tokenSymbol} trader · ${formatSignedUsd(target.npc.realizedPnlUsd)}`
+          ? `${target.npc.tokenSymbol} ${target.npc.archetype} · ${formatSignedUsd(target.npc.realizedPnlUsd)}`
           : `Online trader · ${formatSignedUsd(target.player.realizedPnlUsd)}`;
       void openWalletDrawer(wallet, title, floorId, subtitle);
     },
@@ -227,18 +232,33 @@ function bootstrap(): void {
         socket.send({ type: 'action', action });
       }
     },
-    onReedPluck: (index) => {
+    onAmbientInteract: (index) => {
       sound.unlock();
-      sound.playReedPluck(index);
+      if (index === 0 && viewingFloor === 2) {
+        sound.playBell();
+      } else {
+        sound.playReedPluck(index);
+      }
     },
   });
+
+  function inspectNpc(npc: NpcTrader): void {
+    sound.unlock();
+    loupe.hide();
+    void openWalletDrawer(
+      npc.wallet,
+      npc.displayName,
+      npc.floorId,
+      `${npc.tokenSymbol} ${npc.archetype} · ${formatSignedUsd(npc.realizedPnlUsd)}`,
+    );
+  }
 
   const hud = new HudController(
     {
       hudTop: hudTopEl,
       floorBar: floorBarEl,
       floorBanner: floorBannerEl,
-      chatDock: chatDockEl,
+      rosterPanel: rosterPanelEl,
     },
     {
       onSubmitWallet: (rawWallet, handle) => {
@@ -249,16 +269,15 @@ function bootstrap(): void {
         sound.unlock();
         selectFloor(floorId);
       },
-      onSendChat: (text) => {
-        sound.unlock();
-        sendChat(text);
+      onSelectTrader: (npc) => {
+        inspectNpc(npc);
       },
       onToggleSound: () => {
         const next = !sound.isEnabled();
         sound.setEnabled(next);
         hud.setSoundEnabled(next);
         if (next) {
-          sound.playNod();
+          sound.playBell();
         }
       },
       onOpenShare: () => {
@@ -280,7 +299,6 @@ function bootstrap(): void {
         roomPlayers = [...msg.players];
         syncStagePlayers();
         hud.setOnlineCounts(msg.onlineCounts);
-        hud.setChatHistory(msg.recentChat);
         break;
       }
       case 'player_joined': {
@@ -310,14 +328,6 @@ function bootstrap(): void {
       case 'player_action': {
         if (msg.sessionId !== selfSessionId) {
           stage.triggerRemoteAction(msg.sessionId, msg.action);
-        }
-        break;
-      }
-      case 'chat': {
-        if (msg.message.floorId === viewingFloor) {
-          hud.appendChatMessage(msg.message);
-          stage.pushChatBubble(msg.message.sessionId, msg.message.text);
-          sound.playChat();
         }
         break;
       }
@@ -359,15 +369,6 @@ function bootstrap(): void {
     } else {
       roomPlayers = [];
       syncStagePlayers();
-      hud.setChatHistory([]);
-    }
-
-    const floor = FLOORS[nextFloor];
-    if (selfProfile && !canChatOnFloor(selfProfile.earnedFloor, nextFloor)) {
-      hud.showBanner(
-        `Spectating ${floor.code} ${floor.name} · Earn ${floor.rangeLabel} to unlock chat here`,
-        'warning',
-      );
     }
 
     window.history.replaceState(null, '', `#f${nextFloor}`);
@@ -401,8 +402,10 @@ function bootstrap(): void {
       const topTokenText = profile.topToken
         ? ` · Top win ${profile.topToken.symbol} ${formatSignedUsd(profile.topToken.realizedPnlUsd)}`
         : '';
+      const winRateText =
+        profile.winRatePct !== null ? ` · ${profile.winRatePct.toFixed(0)}% win rate` : '';
       hud.showBanner(
-        `Landed on ${floor.code} ${floor.name} · ${formatSignedUsd(profile.realizedPnlUsd)} realized${topTokenText}`,
+        `Landed on ${floor.code} ${floor.name} · ${formatSignedUsd(profile.realizedPnlUsd)} realized${winRateText}${topTokenText}`,
         profile.realizedPnlUsd >= 0 ? 'positive' : 'warning',
       );
 
@@ -425,34 +428,6 @@ function bootstrap(): void {
       const message = error instanceof Error ? error.message : 'Could not load wallet from CoinGecko';
       hud.setWalletLoading(false, message);
       hud.showBanner(message, 'warning');
-    }
-  }
-
-  function sendChat(text: string): void {
-    if (!selfProfile) {
-      hud.showBanner('Paste a Solana wallet to join live floor chat', 'warning');
-      return;
-    }
-    if (!canChatOnFloor(selfProfile.earnedFloor, viewingFloor)) {
-      const floor = FLOORS[viewingFloor];
-      hud.showBanner(`Chat on ${floor.code} ${floor.name} is unlocked at ${floor.rangeLabel}`, 'warning');
-      return;
-    }
-    if (wsConnected) {
-      socket.send({ type: 'chat', text });
-    } else if (selfSessionId) {
-      stage.pushChatBubble(selfSessionId, text);
-      hud.appendChatMessage({
-        id: `local-${Date.now()}`,
-        floorId: viewingFloor,
-        sessionId: selfSessionId,
-        wallet: selfProfile.wallet,
-        handle: selfHandle || selfProfile.displayName,
-        earnedFloor: selfProfile.earnedFloor,
-        text,
-        sentAt: Date.now(),
-      });
-      sound.playChat();
     }
   }
 
@@ -489,6 +464,8 @@ function bootstrap(): void {
     if (event.key === 'Escape') {
       if (drawer.isOpen()) {
         drawer.close();
+      } else if (hud.isRosterOpen()) {
+        hud.toggleRoster(false);
       }
       shareModal.close();
       return;
@@ -503,6 +480,11 @@ function bootstrap(): void {
       if (floor) {
         selectFloor(floor);
       }
+      return;
+    }
+
+    if (key === 'r') {
+      hud.toggleRoster();
       return;
     }
 
@@ -521,12 +503,6 @@ function bootstrap(): void {
       sound.unlock();
       stage.localHop();
       sound.playHop();
-      return;
-    }
-    if (key === 'e') {
-      sound.unlock();
-      stage.localNod();
-      sound.playNod();
     }
   });
 
@@ -558,6 +534,7 @@ function bootstrap(): void {
       for (const floorId of FLOOR_IDS) {
         stage.setNpcs(floorId, floorsData.npcsByFloor[floorId]);
       }
+      stage.setTrendingPools(floorsData.trendingPools);
       hud.setFloorsData(floorsData);
       hud.setOnlineCounts(floorsData.onlineCounts);
       if (initial.wallet) {

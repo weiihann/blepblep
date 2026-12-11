@@ -1,23 +1,28 @@
 import {
-  canChatOnFloor,
   FLOOR_IDS,
   FLOORS,
+  formatPriceUsd,
+  formatRoiPct,
   formatSignedUsd,
-  MAX_CHAT_LENGTH,
+  formatUsd,
   MAX_HANDLE_LENGTH,
   sanitizeText,
-  type ChatMessage,
   type FloorId,
   type FloorsResponse,
+  type FloorStats,
+  type NpcTrader,
+  type TraderArchetype,
   type WalletProfile,
 } from '../../shared/domain.ts';
 
 export type BannerTone = 'neutral' | 'positive' | 'warning';
 
+export type RosterSortKey = 'pnl' | 'roi' | 'volume' | 'trades';
+
 export interface HudCallbacks {
   readonly onSubmitWallet: (rawWallet: string, handle: string) => void;
   readonly onSelectFloor: (floorId: FloorId) => void;
-  readonly onSendChat: (text: string) => void;
+  readonly onSelectTrader: (npc: NpcTrader) => void;
   readonly onToggleSound: () => void;
   readonly onOpenShare: () => void;
 }
@@ -26,17 +31,23 @@ export interface HudElements {
   readonly hudTop: HTMLElement;
   readonly floorBar: HTMLElement;
   readonly floorBanner: HTMLElement;
-  readonly chatDock: HTMLElement;
+  readonly rosterPanel: HTMLElement;
 }
 
 interface FloorButtonRefs {
   readonly button: HTMLButtonElement;
   readonly countEl: HTMLElement;
   readonly yourBadgeEl: HTMLElement;
-  readonly lockEl: HTMLElement;
 }
 
-const MAX_RENDERED_CHAT = 60;
+const MAX_ROSTER_TRADERS = 30;
+
+const ROSTER_SORT_OPTIONS: readonly { readonly key: RosterSortKey; readonly label: string }[] = [
+  { key: 'pnl', label: 'PnL' },
+  { key: 'roi', label: 'ROI' },
+  { key: 'volume', label: 'Volume' },
+  { key: 'trades', label: 'Trades' },
+];
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -53,11 +64,87 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function formatClock(timestampMs: number): string {
-  const date = new Date(timestampMs);
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
+function archetypeSlug(archetype: TraderArchetype): string {
+  switch (archetype) {
+    case 'Sniper':
+      return 'sniper';
+    case 'Whale':
+      return 'whale';
+    case 'Active Flipper':
+      return 'active-flipper';
+    case 'Diamond Hands':
+      return 'diamond-hands';
+    case 'Auto Bot':
+      return 'auto-bot';
+  }
+}
+
+function pnlTone(value: number): 'positive' | 'danger' | 'neutral' {
+  if (value > 0) {
+    return 'positive';
+  }
+  if (value < 0) {
+    return 'danger';
+  }
+  return 'neutral';
+}
+
+function formatTokenTicker(symbol: string): string {
+  const trimmed = symbol.trim();
+  if (!trimmed) {
+    return '$SOL';
+  }
+  return trimmed.startsWith('$') ? trimmed : `$${trimmed}`;
+}
+
+function deriveFloorStats(npcs: readonly NpcTrader[]): FloorStats {
+  let liveTraders = 0;
+  let humanTraders = 0;
+  let botTraders = 0;
+  let combinedRealizedPnlUsd = 0;
+
+  for (const npc of npcs) {
+    if (!npc.isSample) {
+      liveTraders += 1;
+    }
+    if (npc.isAutomated) {
+      botTraders += 1;
+    } else {
+      humanTraders += 1;
+    }
+    combinedRealizedPnlUsd += npc.realizedPnlUsd;
+  }
+
+  return {
+    totalTraders: npcs.length,
+    liveTraders,
+    humanTraders,
+    botTraders,
+    combinedRealizedPnlUsd,
+    topTokenSymbol: npcs[0]?.tokenSymbol ?? null,
+  };
+}
+
+function compareTraders(a: NpcTrader, b: NpcTrader, sortKey: RosterSortKey): number {
+  switch (sortKey) {
+    case 'pnl':
+      return b.realizedPnlUsd - a.realizedPnlUsd;
+    case 'roi': {
+      const aRoi = a.roiPct ?? Number.NEGATIVE_INFINITY;
+      const bRoi = b.roiPct ?? Number.NEGATIVE_INFINITY;
+      return bRoi - aRoi || b.realizedPnlUsd - a.realizedPnlUsd;
+    }
+    case 'volume': {
+      const aVol = a.totalBuyUsd + a.totalSellUsd;
+      const bVol = b.totalBuyUsd + b.totalSellUsd;
+      return bVol - aVol || b.realizedPnlUsd - a.realizedPnlUsd;
+    }
+    case 'trades': {
+      const aTrades = a.buys + a.sells;
+      const bTrades = b.buys + b.sells;
+      return bTrades - aTrades || b.realizedPnlUsd - a.realizedPnlUsd;
+    }
+  }
 }
 
 export class HudController {
@@ -77,33 +164,35 @@ export class HudController {
   private readonly soundBtn: HTMLButtonElement;
 
   private readonly floorButtons = new Map<FloorId, FloorButtonRefs>();
+  private readonly floorSummaryCountEl: HTMLElement;
+  private readonly floorSummaryPnlEl: HTMLElement;
+  private readonly rosterToggleBtn: HTMLButtonElement;
 
   private readonly floorBannerEl: HTMLElement;
   private readonly bannerBadgeEl: HTMLElement;
   private readonly bannerTextEl: HTMLElement;
   private bannerRevertTimer: number | null = null;
 
-  private readonly chatDockEl: HTMLElement;
-  private readonly chatFloorPillEl: HTMLElement;
-  private readonly chatUnreadEl: HTMLElement;
-  private readonly chatToggleBtn: HTMLButtonElement;
-  private readonly chatLogEl: HTMLElement;
-  private readonly chatFormEl: HTMLFormElement;
-  private readonly chatInput: HTMLInputElement;
-  private readonly chatSendBtn: HTMLButtonElement;
-  private readonly chatLockNoteEl: HTMLElement;
+  private readonly rosterPanelEl: HTMLElement;
+  private readonly rosterFloorCodeEl: HTMLElement;
+  private readonly rosterTitleEl: HTMLElement;
+  private readonly rosterStatsEl: HTMLElement;
+  private readonly rosterSortButtons = new Map<RosterSortKey, HTMLButtonElement>();
+  private readonly rosterHumansBtn: HTMLButtonElement;
+  private readonly rosterListEl: HTMLElement;
 
+  private floorsData: FloorsResponse | null = null;
   private selfProfile: WalletProfile | null = null;
   private viewingFloor: FloorId = 2;
   private earnedFloor: FloorId | null = null;
-  private chatCollapsed = false;
-  private unreadCount = 0;
-  private renderedChatCount = 0;
+  private rosterOpen = false;
+  private rosterSort: RosterSortKey = 'pnl';
+  private rosterHumansOnly = false;
 
   constructor(elements: HudElements, callbacks: HudCallbacks) {
     this.callbacks = callbacks;
     this.floorBannerEl = elements.floorBanner;
-    this.chatDockEl = elements.chatDock;
+    this.rosterPanelEl = elements.rosterPanel;
 
     elements.hudTop.replaceChildren();
 
@@ -215,7 +304,7 @@ export class HudController {
       const range = createEl('span', 'floor-tab-range', spec.rangeLabel);
 
       const onlineWrap = createEl('span', 'floor-tab-online');
-      onlineWrap.title = 'Traders currently on this floor';
+      onlineWrap.title = 'Online players on this floor';
       const onlineDot = createEl('span', 'floor-online-dot');
       onlineDot.setAttribute('aria-hidden', 'true');
       const countEl = createEl('span', 'floor-online-count', '0');
@@ -224,11 +313,7 @@ export class HudController {
       const yourBadgeEl = createEl('span', 'floor-your-badge', 'YOUR FLOOR');
       yourBadgeEl.hidden = true;
 
-      const lockEl = createEl('span', 'floor-lock-badge', 'VIEW');
-      lockEl.title = 'Spectator view only until your realized PnL unlocks this floor';
-      lockEl.hidden = true;
-
-      btn.append(dot, code, name, range, onlineWrap, yourBadgeEl, lockEl);
+      btn.append(dot, code, name, range, onlineWrap, yourBadgeEl);
       btn.addEventListener('click', () => this.callbacks.onSelectFloor(floorId));
 
       elements.floorBar.appendChild(btn);
@@ -236,78 +321,96 @@ export class HudController {
         button: btn,
         countEl,
         yourBadgeEl,
-        lockEl,
       });
     }
+
+    const floorBarActions = createEl('div', 'floor-bar-actions');
+
+    const floorSummaryChip = createEl('div', 'floor-summary-chip');
+    this.floorSummaryCountEl = createEl('span', 'floor-summary-count', '0 traders');
+    const summarySep = createEl('span', 'floor-summary-sep', '·');
+    summarySep.setAttribute('aria-hidden', 'true');
+    this.floorSummaryPnlEl = createEl('span', 'floor-summary-pnl', '$0');
+    floorSummaryChip.append(this.floorSummaryCountEl, summarySep, this.floorSummaryPnlEl);
+
+    this.rosterToggleBtn = createEl('button', 'roster-toggle-btn', 'TRADER ROSTER (0)');
+    this.rosterToggleBtn.type = 'button';
+    this.rosterToggleBtn.setAttribute('aria-expanded', 'false');
+    this.rosterToggleBtn.setAttribute('aria-controls', elements.rosterPanel.id || 'roster-panel');
+    this.rosterToggleBtn.title = 'Toggle floor trader leaderboard (R)';
+    this.rosterToggleBtn.addEventListener('click', () => this.toggleRoster());
+
+    floorBarActions.append(floorSummaryChip, this.rosterToggleBtn);
+    elements.floorBar.appendChild(floorBarActions);
 
     elements.floorBanner.replaceChildren();
     this.bannerBadgeEl = createEl('span', 'floor-banner-badge', 'F2 · LOBBY');
     this.bannerTextEl = createEl('span', 'floor-banner-text', FLOORS[2].tagline);
     elements.floorBanner.append(this.bannerBadgeEl, this.bannerTextEl);
 
-    elements.chatDock.replaceChildren();
+    elements.rosterPanel.replaceChildren();
+    elements.rosterPanel.hidden = true;
 
-    const chatHead = createEl('div', 'chat-head');
-    const chatHeadLeft = createEl('div', 'chat-head-left');
-    chatHeadLeft.appendChild(createEl('span', 'chat-title', 'Floor Chat'));
-    this.chatFloorPillEl = createEl('span', 'chat-floor-pill', 'F2');
-    this.chatUnreadEl = createEl('span', 'chat-unread-badge', '0');
-    this.chatUnreadEl.hidden = true;
-    chatHeadLeft.append(this.chatFloorPillEl, this.chatUnreadEl);
+    const rosterHead = createEl('div', 'roster-head');
+    const rosterHeadLeft = createEl('div', 'roster-head-left');
+    this.rosterFloorCodeEl = createEl('span', 'roster-floor-code', 'F2');
+    this.rosterTitleEl = createEl('h2', 'roster-title', 'Lobby Roster');
+    rosterHeadLeft.append(this.rosterFloorCodeEl, this.rosterTitleEl);
 
-    this.chatToggleBtn = createEl('button', 'chat-toggle-btn', '−');
-    this.chatToggleBtn.type = 'button';
-    this.chatToggleBtn.title = 'Collapse or expand floor chat';
-    this.chatToggleBtn.setAttribute('aria-expanded', 'true');
-    this.chatToggleBtn.addEventListener('click', () => {
-      this.setChatCollapsed(!this.chatCollapsed);
-    });
-    chatHead.append(chatHeadLeft, this.chatToggleBtn);
+    const rosterCloseBtn = createEl('button', 'roster-close-btn', '×');
+    rosterCloseBtn.type = 'button';
+    rosterCloseBtn.setAttribute('aria-label', 'Close trader roster');
+    rosterCloseBtn.addEventListener('click', () => this.toggleRoster(false));
+    rosterHead.append(rosterHeadLeft, rosterCloseBtn);
 
-    const chatBody = createEl('div', 'chat-body');
-    this.chatLogEl = createEl('div', 'chat-log');
-    this.chatLogEl.setAttribute('role', 'log');
-    this.chatLogEl.setAttribute('aria-live', 'polite');
+    this.rosterStatsEl = createEl('div', 'roster-stats-strip');
 
-    this.chatLockNoteEl = createEl('div', 'chat-lock-note');
-    this.chatLockNoteEl.hidden = true;
+    const rosterControls = createEl('div', 'roster-controls');
+    const sortGroup = createEl('div', 'roster-sort-group');
+    sortGroup.setAttribute('role', 'group');
+    sortGroup.setAttribute('aria-label', 'Sort traders by');
 
-    this.chatFormEl = createEl('form', 'chat-form');
-    this.chatInput = createEl('input', 'chat-input');
-    this.chatInput.type = 'text';
-    this.chatInput.maxLength = MAX_CHAT_LENGTH;
-    this.chatInput.placeholder = 'Say something to the floor...';
-    this.chatInput.autocomplete = 'off';
-    this.chatInput.setAttribute('aria-label', 'Chat message');
-    this.chatInput.addEventListener('keydown', stopKeyPropagation);
+    for (const option of ROSTER_SORT_OPTIONS) {
+      const pill = createEl('button', 'roster-sort-pill', option.label);
+      pill.type = 'button';
+      const isDefault = option.key === this.rosterSort;
+      pill.classList.toggle('is-active', isDefault);
+      pill.setAttribute('aria-pressed', String(isDefault));
+      pill.addEventListener('click', () => {
+        if (this.rosterSort === option.key) {
+          return;
+        }
+        this.rosterSort = option.key;
+        this.syncRosterControlStates();
+        this.renderRoster();
+      });
+      sortGroup.appendChild(pill);
+      this.rosterSortButtons.set(option.key, pill);
+    }
 
-    this.chatSendBtn = createEl('button', 'chat-send-btn', 'Send');
-    this.chatSendBtn.type = 'submit';
-
-    this.chatFormEl.addEventListener('submit', (event) => {
-      event.preventDefault();
-      if (this.chatInput.disabled) {
-        return;
-      }
-      const cleaned = sanitizeText(this.chatInput.value, MAX_CHAT_LENGTH);
-      if (!cleaned) {
-        return;
-      }
-      this.chatInput.value = '';
-      this.callbacks.onSendChat(cleaned);
+    this.rosterHumansBtn = createEl('button', 'roster-filter-pill', 'Humans only');
+    this.rosterHumansBtn.type = 'button';
+    this.rosterHumansBtn.setAttribute('aria-pressed', 'false');
+    this.rosterHumansBtn.addEventListener('click', () => {
+      this.rosterHumansOnly = !this.rosterHumansOnly;
+      this.syncRosterControlStates();
+      this.renderRoster();
     });
 
-    this.chatFormEl.append(this.chatInput, this.chatSendBtn);
-    chatBody.append(this.chatLogEl, this.chatLockNoteEl, this.chatFormEl);
-    elements.chatDock.append(chatHead, chatBody);
+    rosterControls.append(sortGroup, this.rosterHumansBtn);
 
-    this.renderEmptyChat();
+    this.rosterListEl = createEl('div', 'roster-list');
+    this.rosterListEl.setAttribute('role', 'list');
+
+    elements.rosterPanel.append(rosterHead, this.rosterStatsEl, rosterControls, this.rosterListEl);
+
     this.setViewingFloor(2, null);
     this.setSoundEnabled(true);
     this.setConnectionStatus('connecting');
   }
 
   setFloorsData(data: FloorsResponse): void {
+    this.floorsData = data;
     this.setOnlineCounts(data.onlineCounts);
 
     this.presetsWrap.replaceChildren();
@@ -332,6 +435,9 @@ export class HudController {
         this.presetsWrap.appendChild(pill);
       }
     }
+
+    this.syncFloorBar();
+    this.renderRoster();
   }
 
   setSelfProfile(profile: WalletProfile | null, handle: string): void {
@@ -344,7 +450,7 @@ export class HudController {
       this.selfChipEl.hidden = true;
       this.shareBtn.disabled = true;
       this.earnedFloor = null;
-      this.syncFloorBarAndChatLock();
+      this.syncFloorBar();
       return;
     }
 
@@ -358,15 +464,10 @@ export class HudController {
     this.selfChipFloorEl.textContent = floor.code;
     this.selfChipFloorEl.style.backgroundColor = floor.accentHex;
     this.selfChipPnlEl.textContent = formatSignedUsd(profile.realizedPnlUsd);
-    this.selfChipPnlEl.dataset.tone =
-      profile.realizedPnlUsd > 0
-        ? 'positive'
-        : profile.realizedPnlUsd < 0
-          ? 'danger'
-          : 'neutral';
+    this.selfChipPnlEl.dataset.tone = pnlTone(profile.realizedPnlUsd);
     this.shareBtn.disabled = false;
 
-    this.syncFloorBarAndChatLock();
+    this.syncFloorBar();
   }
 
   setViewingFloor(floorId: FloorId, earnedFloor: FloorId | null): void {
@@ -374,10 +475,10 @@ export class HudController {
     this.earnedFloor = earnedFloor;
 
     document.documentElement.dataset.floor = String(floorId);
-    this.chatFloorPillEl.textContent = FLOORS[floorId].code;
 
-    this.syncFloorBarAndChatLock();
+    this.syncFloorBar();
     this.renderDefaultFloorBanner();
+    this.renderRoster();
   }
 
   setOnlineCounts(counts: Readonly<Record<FloorId, number>>): void {
@@ -427,46 +528,28 @@ export class HudController {
     }
   }
 
-  setChatHistory(messages: readonly ChatMessage[]): void {
-    this.chatLogEl.replaceChildren();
-    this.renderedChatCount = 0;
-    this.unreadCount = 0;
-    this.updateUnreadBadge();
+  toggleRoster(force?: boolean): void {
+    const next = force !== undefined ? force : !this.rosterOpen;
+    this.rosterOpen = next;
+    this.rosterToggleBtn.classList.toggle('is-active', next);
+    this.rosterToggleBtn.setAttribute('aria-expanded', String(next));
 
-    if (messages.length === 0) {
-      this.renderEmptyChat();
-      return;
+    if (next) {
+      this.renderRoster();
+      this.rosterPanelEl.hidden = false;
+      window.requestAnimationFrame(() => {
+        if (this.rosterOpen) {
+          this.rosterPanelEl.classList.add('is-open');
+        }
+      });
+    } else {
+      this.rosterPanelEl.classList.remove('is-open');
+      this.rosterPanelEl.hidden = true;
     }
-
-    const slice = messages.slice(-MAX_RENDERED_CHAT);
-    const fragment = document.createDocumentFragment();
-    for (const msg of slice) {
-      fragment.appendChild(this.createChatRow(msg));
-      this.renderedChatCount += 1;
-    }
-    this.chatLogEl.appendChild(fragment);
-    this.chatLogEl.scrollTop = this.chatLogEl.scrollHeight;
   }
 
-  appendChatMessage(message: ChatMessage): void {
-    if (this.renderedChatCount === 0) {
-      this.chatLogEl.replaceChildren();
-    }
-
-    this.chatLogEl.appendChild(this.createChatRow(message));
-    this.renderedChatCount += 1;
-
-    while (this.chatLogEl.childElementCount > MAX_RENDERED_CHAT) {
-      this.chatLogEl.firstElementChild?.remove();
-      this.renderedChatCount = this.chatLogEl.childElementCount;
-    }
-
-    this.chatLogEl.scrollTop = this.chatLogEl.scrollHeight;
-
-    if (this.chatCollapsed) {
-      this.unreadCount += 1;
-      this.updateUnreadBadge();
-    }
+  isRosterOpen(): boolean {
+    return this.rosterOpen;
   }
 
   showBanner(text: string, tone: BannerTone = 'neutral'): void {
@@ -484,6 +567,15 @@ export class HudController {
     }, 5000);
   }
 
+  private getCurrentFloorNpcs(): readonly NpcTrader[] {
+    return this.floorsData?.npcsByFloor[this.viewingFloor] ?? [];
+  }
+
+  private getCurrentFloorStats(): FloorStats {
+    const npcs = this.getCurrentFloorNpcs();
+    return this.floorsData?.floorStats?.[this.viewingFloor] ?? deriveFloorStats(npcs);
+  }
+
   private renderDefaultFloorBanner(): void {
     if (this.bannerRevertTimer !== null) {
       window.clearTimeout(this.bannerRevertTimer);
@@ -496,19 +588,16 @@ export class HudController {
     if (this.earnedFloor === null) {
       this.floorBannerEl.dataset.tone = 'neutral';
       this.bannerTextEl.textContent = `${floor.tagline} · Paste a Solana wallet to spawn in.`;
-    } else if (canChatOnFloor(this.earnedFloor, this.viewingFloor)) {
-      const isEarned = this.earnedFloor === this.viewingFloor;
-      this.floorBannerEl.dataset.tone = isEarned ? 'positive' : 'neutral';
-      this.bannerTextEl.textContent = isEarned
-        ? `Your earned floor (${floor.rangeLabel}) · ${floor.tagline}`
-        : `Visiting ${floor.code} (${floor.rangeLabel}) · Chat & movement unlocked`;
+    } else if (this.earnedFloor === this.viewingFloor) {
+      this.floorBannerEl.dataset.tone = 'positive';
+      this.bannerTextEl.textContent = `Your earned floor (${floor.rangeLabel}) · ${floor.tagline}`;
     } else {
-      this.floorBannerEl.dataset.tone = 'warning';
-      this.bannerTextEl.textContent = `Spectator mode · Earn ${floor.rangeLabel} realized PnL to chat on ${floor.code}`;
+      this.floorBannerEl.dataset.tone = 'neutral';
+      this.bannerTextEl.textContent = `Exploring ${floor.code} (${floor.rangeLabel}) · ${floor.tagline}`;
     }
   }
 
-  private syncFloorBarAndChatLock(): void {
+  private syncFloorBar(): void {
     for (const floorId of FLOOR_IDS) {
       const refs = this.floorButtons.get(floorId);
       if (!refs) {
@@ -516,81 +605,128 @@ export class HudController {
       }
       const isViewing = floorId === this.viewingFloor;
       const isEarned = this.earnedFloor !== null && floorId === this.earnedFloor;
-      const isLocked =
-        this.earnedFloor !== null && !canChatOnFloor(this.earnedFloor, floorId);
 
       refs.button.classList.toggle('is-active', isViewing);
       refs.button.classList.toggle('is-earned', isEarned);
       refs.button.setAttribute('aria-current', isViewing ? 'page' : 'false');
       refs.yourBadgeEl.hidden = !isEarned;
-      refs.lockEl.hidden = !isLocked;
     }
 
-    const viewingSpec = FLOORS[this.viewingFloor];
-    if (this.earnedFloor === null) {
-      this.chatInput.disabled = true;
-      this.chatSendBtn.disabled = true;
-      this.chatInput.placeholder = 'Connect a Solana wallet to chat';
-      this.chatLockNoteEl.textContent = 'Paste a Solana wallet above to spawn and chat.';
-      this.chatLockNoteEl.dataset.tone = 'neutral';
-      this.chatLockNoteEl.hidden = false;
-    } else if (!canChatOnFloor(this.earnedFloor, this.viewingFloor)) {
-      this.chatInput.disabled = true;
-      this.chatSendBtn.disabled = true;
-      this.chatInput.placeholder = `Locked on ${viewingSpec.code}`;
-      this.chatLockNoteEl.textContent = `Spectating ${viewingSpec.code} (${viewingSpec.rangeLabel}) · Earn this floor to chat`;
-      this.chatLockNoteEl.dataset.tone = 'warning';
-      this.chatLockNoteEl.hidden = false;
-    } else {
-      this.chatInput.disabled = false;
-      this.chatSendBtn.disabled = false;
-      this.chatInput.placeholder = `Message ${viewingSpec.code} ${viewingSpec.name}...`;
-      this.chatLockNoteEl.hidden = true;
-    }
+    const stats = this.getCurrentFloorStats();
+    const total = Math.min(MAX_ROSTER_TRADERS, stats.totalTraders);
+    this.floorSummaryCountEl.textContent = `${stats.totalTraders} trader${stats.totalTraders === 1 ? '' : 's'}`;
+    this.floorSummaryPnlEl.textContent = formatSignedUsd(stats.combinedRealizedPnlUsd);
+    this.floorSummaryPnlEl.dataset.tone = pnlTone(stats.combinedRealizedPnlUsd);
+    this.rosterToggleBtn.textContent = `TRADER ROSTER (${total})`;
   }
 
-  private setChatCollapsed(collapsed: boolean): void {
-    this.chatCollapsed = collapsed;
-    this.chatDockEl.classList.toggle('is-collapsed', collapsed);
-    this.chatToggleBtn.textContent = collapsed ? '+' : '−';
-    this.chatToggleBtn.setAttribute('aria-expanded', String(!collapsed));
-    if (!collapsed) {
-      this.unreadCount = 0;
-      this.updateUnreadBadge();
-      this.chatLogEl.scrollTop = this.chatLogEl.scrollHeight;
+  private syncRosterControlStates(): void {
+    for (const [key, btn] of this.rosterSortButtons.entries()) {
+      const active = key === this.rosterSort;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
     }
+    this.rosterHumansBtn.classList.toggle('is-active', this.rosterHumansOnly);
+    this.rosterHumansBtn.setAttribute('aria-pressed', String(this.rosterHumansOnly));
   }
 
-  private updateUnreadBadge(): void {
-    if (this.unreadCount > 0 && this.chatCollapsed) {
-      this.chatUnreadEl.textContent = String(this.unreadCount);
-      this.chatUnreadEl.hidden = false;
-    } else {
-      this.chatUnreadEl.hidden = true;
-    }
-  }
+  private renderRoster(): void {
+    const floor = FLOORS[this.viewingFloor];
+    const npcs = this.getCurrentFloorNpcs();
+    const stats = this.getCurrentFloorStats();
 
-  private renderEmptyChat(): void {
-    this.chatLogEl.replaceChildren(
-      createEl('div', 'chat-empty', 'Quiet on this floor. Say hello!'),
+    this.rosterFloorCodeEl.textContent = floor.code;
+    this.rosterTitleEl.textContent = `${floor.name} Roster`;
+
+    this.rosterStatsEl.replaceChildren();
+    const liveSpan = createEl('span', 'roster-stat-item', `${stats.liveTraders} live`);
+    const sep1 = createEl('span', 'roster-stat-sep', '·');
+    sep1.setAttribute('aria-hidden', 'true');
+    const combinedWrap = createEl('span', 'roster-stat-item');
+    combinedWrap.append('Combined ');
+    const combinedVal = createEl(
+      'strong',
+      'roster-stat-pnl',
+      formatSignedUsd(stats.combinedRealizedPnlUsd),
     );
-    this.renderedChatCount = 0;
+    combinedVal.dataset.tone = pnlTone(stats.combinedRealizedPnlUsd);
+    combinedWrap.appendChild(combinedVal);
+    const sep2 = createEl('span', 'roster-stat-sep', '·');
+    sep2.setAttribute('aria-hidden', 'true');
+    const splitSpan = createEl(
+      'span',
+      'roster-stat-item',
+      `${stats.humanTraders} humans / ${stats.botTraders} bots`,
+    );
+    this.rosterStatsEl.append(liveSpan, sep1, combinedWrap, sep2, splitSpan);
+
+    const filtered = this.rosterHumansOnly ? npcs.filter((npc) => !npc.isAutomated) : [...npcs];
+    filtered.sort((a, b) => compareTraders(a, b, this.rosterSort));
+    const visible = filtered.slice(0, MAX_ROSTER_TRADERS);
+
+    this.rosterListEl.replaceChildren();
+    if (visible.length === 0) {
+      const msg =
+        this.floorsData === null
+          ? 'Loading CoinGecko floor traders...'
+          : this.rosterHumansOnly && npcs.length > 0
+            ? 'No human traders found on this floor. Disable "Humans only" to view bots.'
+            : 'No traders discovered on this floor yet.';
+      this.rosterListEl.appendChild(createEl('div', 'roster-empty', msg));
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    visible.forEach((npc, index) => {
+      fragment.appendChild(this.createRosterRow(npc, index + 1));
+    });
+    this.rosterListEl.appendChild(fragment);
   }
 
-  private createChatRow(msg: ChatMessage): HTMLElement {
-    const row = createEl('div', 'chat-msg');
-    const meta = createEl('span', 'chat-msg-meta');
+  private createRosterRow(npc: NpcTrader, rank: number): HTMLButtonElement {
+    const row = createEl('button', 'roster-row');
+    row.type = 'button';
+    row.setAttribute('role', 'listitem');
+    row.addEventListener('click', () => {
+      this.callbacks.onSelectTrader(npc);
+    });
 
-    const timeEl = createEl('span', 'chat-msg-time', formatClock(msg.sentAt));
-    const badgeEl = createEl('span', 'chat-msg-floor', FLOORS[msg.earnedFloor].code);
-    badgeEl.style.backgroundColor = FLOORS[msg.earnedFloor].softHex;
-    badgeEl.style.borderColor = FLOORS[msg.earnedFloor].accentHex;
+    const top = createEl('div', 'roster-row-top');
+    const left = createEl('div', 'roster-row-left');
+    left.appendChild(createEl('span', 'roster-rank', `#${rank}`));
+    left.appendChild(createEl('span', 'roster-name', npc.displayName));
+    if (npc.isSample) {
+      left.appendChild(createEl('span', 'roster-demo-pill', 'DEMO'));
+    }
 
-    const handleEl = createEl('span', 'chat-msg-handle', msg.handle);
-    meta.append(timeEl, badgeEl, handleEl);
+    const pnlEl = createEl('span', 'roster-pnl', formatSignedUsd(npc.realizedPnlUsd));
+    pnlEl.dataset.tone = pnlTone(npc.realizedPnlUsd);
+    top.append(left, pnlEl);
 
-    const textEl = createEl('span', 'chat-msg-text', msg.text);
-    row.append(meta, textEl);
+    const badges = createEl('div', 'roster-row-badges');
+    const archetypeEl = createEl('span', 'archetype-pill', npc.archetype);
+    archetypeEl.dataset.archetype = archetypeSlug(npc.archetype);
+
+    const tokenEl = createEl('span', 'roster-token-pill', formatTokenTicker(npc.tokenSymbol));
+    const roiEl = createEl('span', 'roster-roi', `ROI ${formatRoiPct(npc.roiPct)}`);
+    if (npc.roiPct !== null) {
+      roiEl.dataset.tone = pnlTone(npc.roiPct);
+    }
+    badges.append(archetypeEl, tokenEl, roiEl);
+
+    const meta = createEl('div', 'roster-row-meta');
+    const volText = `Vol ${formatUsd(npc.totalBuyUsd)} / ${formatUsd(npc.totalSellUsd)}`;
+    const priceText = `${formatPriceUsd(npc.avgBuyPriceUsd)} → ${formatPriceUsd(npc.avgSellPriceUsd)}`;
+    const tradesText = `${npc.buys}B/${npc.sells}S`;
+    meta.append(
+      createEl('span', 'roster-meta-vol', volText),
+      createEl('span', 'roster-meta-sep', '·'),
+      createEl('span', 'roster-meta-price', priceText),
+      createEl('span', 'roster-meta-sep', '·'),
+      createEl('span', 'roster-meta-trades', tradesText),
+    );
+
+    row.append(top, badges, meta);
     return row;
   }
 }

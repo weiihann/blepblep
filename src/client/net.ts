@@ -75,7 +75,6 @@ function isServerWsMessage(value: unknown): value is ServerWsMessage {
     type === 'player_left' ||
     type === 'player_moved' ||
     type === 'player_action' ||
-    type === 'chat' ||
     type === 'error'
   );
 }

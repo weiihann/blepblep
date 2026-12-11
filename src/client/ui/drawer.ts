@@ -1,11 +1,13 @@
 import {
   FLOORS,
+  formatPriceUsd,
   formatSignedUsd,
   formatUsd,
   shortAddress,
   type FloorId,
   type SolanaAddress,
   type TokenHighlight,
+  type TraderArchetype,
   type WalletBalanceRow,
   type WalletDetail,
   type WalletSwapRow,
@@ -37,6 +39,43 @@ function pnlTone(value: number): ValueTone {
     return 'danger';
   }
   return 'neutral';
+}
+
+function archetypeSlug(archetype: TraderArchetype): string {
+  switch (archetype) {
+    case 'Sniper':
+      return 'sniper';
+    case 'Whale':
+      return 'whale';
+    case 'Active Flipper':
+      return 'active-flipper';
+    case 'Diamond Hands':
+      return 'diamond-hands';
+    case 'Auto Bot':
+      return 'auto-bot';
+  }
+}
+
+function buildTokenSubline(stat: TokenHighlight): string {
+  const parts: string[] = [
+    `Avg Buy ${formatPriceUsd(stat.avgBuyPriceUsd)} · Avg Sell ${formatPriceUsd(stat.avgSellPriceUsd)}`,
+  ];
+  if (stat.unrealizedPnlUsd !== null && Number.isFinite(stat.unrealizedPnlUsd)) {
+    parts.push(`Unrl ${formatSignedUsd(stat.unrealizedPnlUsd)}`);
+  }
+  if (
+    stat.totalBuyUsd !== null &&
+    stat.totalSellUsd !== null &&
+    Number.isFinite(stat.totalBuyUsd) &&
+    Number.isFinite(stat.totalSellUsd)
+  ) {
+    parts.push(`Vol ${formatUsd(stat.totalBuyUsd)} / ${formatUsd(stat.totalSellUsd)}`);
+  } else if (stat.totalBuyUsd !== null && Number.isFinite(stat.totalBuyUsd)) {
+    parts.push(`Buy ${formatUsd(stat.totalBuyUsd)}`);
+  } else if (stat.totalSellUsd !== null && Number.isFinite(stat.totalSellUsd)) {
+    parts.push(`Sell ${formatUsd(stat.totalSellUsd)}`);
+  }
+  return parts.join(' · ');
 }
 
 function formatTokenQty(value: number): string {
@@ -253,7 +292,7 @@ export class WalletDrawerController {
     );
 
     const skeletonGrid = createEl('div', 'ticket-grid');
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       const cell = createEl('div', 'ticket-cell drawer-skeleton');
       cell.appendChild(createEl('span', 'drawer-skeleton-line is-short'));
       cell.appendChild(createEl('span', 'drawer-skeleton-line is-long'));
@@ -283,6 +322,7 @@ export class WalletDrawerController {
       badgeText: `${floor.code} · ${floor.name}`,
       badgeColor: floor.accentHex,
       badgeSoft: floor.softHex,
+      archetype: profile.archetype,
       subtitle: floor.tagline,
       wallet: profile.wallet,
       explorerUrl,
@@ -308,6 +348,18 @@ export class WalletDrawerController {
       createEl('span', 'drawer-section-meta', `${profile.species} · ${profile.mood}`),
     );
 
+    const winRateValue =
+      profile.winRatePct !== null && Number.isFinite(profile.winRatePct)
+        ? `${profile.winRatePct.toFixed(0)}%`
+        : 'N/A';
+    const winRateTone: ValueTone =
+      profile.winRatePct === null || !Number.isFinite(profile.winRatePct)
+        ? 'neutral'
+        : profile.winRatePct >= 50
+          ? 'positive'
+          : 'danger';
+    const totalSwaps = profile.totalBuys + profile.totalSells;
+
     const summaryGrid = createEl('div', 'ticket-grid');
     summaryGrid.append(
       createMetricCell(
@@ -326,11 +378,18 @@ export class WalletDrawerController {
         'accent',
         `${detail.totalHoldings} token${detail.totalHoldings === 1 ? '' : 's'}`,
       ),
+      createMetricCell('Win Rate', winRateValue, winRateTone, 'Profitable tokens'),
       createMetricCell(
         'Tokens Traded',
         String(profile.totalTokensTraded),
         'neutral',
         isSelf ? 'Your wallet' : 'Inspected trader',
+      ),
+      createMetricCell(
+        'Trade Activity',
+        `${profile.totalBuys}B / ${profile.totalSells}S`,
+        'neutral',
+        `${totalSwaps} total swap${totalSwaps === 1 ? '' : 's'}`,
       ),
     );
     summarySection.append(summaryHead, summaryGrid);
@@ -365,8 +424,9 @@ export class WalletDrawerController {
 
       if (detail.tokenStats.length > 0) {
         const statsList = createEl('ul', 'ticket-list');
-        for (const stat of detail.tokenStats.slice(0, 6)) {
-          const li = createEl('li', 'ticket-list-item');
+        for (const stat of detail.tokenStats.slice(0, 12)) {
+          const li = createEl('li', 'ticket-list-item drawer-token-stat-item');
+          const topRow = createEl('div', 'drawer-token-stat-top');
           const main = createEl('div', 'drawer-list-left');
           main.appendChild(createEl('strong', 'drawer-row-sym', stat.symbol));
           main.appendChild(
@@ -380,7 +440,10 @@ export class WalletDrawerController {
           );
           tag.dataset.tone = pnlTone(stat.realizedPnlUsd);
 
-          li.append(main, tag);
+          topRow.append(main, tag);
+          const subline = createEl('div', 'drawer-token-subline', buildTokenSubline(stat));
+
+          li.append(topRow, subline);
           statsList.appendChild(li);
         }
         tokenSection.appendChild(statsList);
@@ -503,6 +566,7 @@ export class WalletDrawerController {
     readonly badgeText: string;
     readonly badgeColor: string;
     readonly badgeSoft: string;
+    readonly archetype?: TraderArchetype;
     readonly subtitle: string;
     readonly wallet: SolanaAddress;
     readonly explorerUrl: string;
@@ -530,11 +594,18 @@ export class WalletDrawerController {
 
     const titleRow = createEl('div', 'ticket-title-row');
     titleRow.appendChild(createEl('h2', 'ticket-title', params.title));
+    const badgesWrap = createEl('div', 'ticket-badges');
     const badge = createEl('span', 'ticket-badge', params.badgeText);
     badge.style.backgroundColor = params.badgeSoft;
     badge.style.borderColor = params.badgeColor;
     badge.style.color = '#1F2B46';
-    titleRow.appendChild(badge);
+    badgesWrap.appendChild(badge);
+    if (params.archetype) {
+      const archetypeEl = createEl('span', 'archetype-pill', params.archetype);
+      archetypeEl.dataset.archetype = archetypeSlug(params.archetype);
+      badgesWrap.appendChild(archetypeEl);
+    }
+    titleRow.appendChild(badgesWrap);
 
     const subtitle = createEl('p', 'ticket-subtitle', params.subtitle);
 

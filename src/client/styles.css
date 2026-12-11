@@ -586,21 +586,79 @@ input:focus-visible,
   letter-spacing: 0.06em;
 }
 
-.floor-your-badge[hidden],
-.floor-lock-badge[hidden] {
+.floor-your-badge[hidden] {
   display: none;
 }
 
-.floor-lock-badge {
-  padding: 1px 5px;
+.floor-bar-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.floor-summary-chip {
+  height: 28px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border-radius: 999px;
-  background-color: color-mix(in srgb, var(--ochre) 32%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--ochre) 65%, transparent);
+  border: 1px solid var(--hairline);
+  background-color: var(--bg-warm);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  flex: none;
+}
+
+.floor-summary-sep {
+  opacity: 0.5;
+}
+
+.floor-summary-pnl[data-tone='positive'] {
+  color: #248a66;
+}
+
+.floor-summary-pnl[data-tone='danger'] {
+  color: #c84455;
+}
+
+.roster-toggle-btn {
+  height: 30px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--active-accent) 48%, var(--hairline-strong));
+  background-color: var(--surface);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  flex: none;
+  box-shadow: 0 1px 4px rgba(49, 77, 130, 0.08);
+}
+
+.roster-toggle-btn:hover {
+  border-color: var(--active-accent);
+  background-color: var(--active-soft);
+  transform: translateY(-1px);
+}
+
+.roster-toggle-btn.is-active {
+  background-color: var(--active-accent);
+  border-color: var(--active-accent);
+  color: var(--on-accent);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--active-accent) 34%, transparent);
 }
 
 /* ============================================================================
@@ -658,231 +716,375 @@ input:focus-visible,
 }
 
 /* ============================================================================
-   CHAT DOCK (COMPACT BOTTOM-LEFT COLLAPSIBLE LIVE FEED)
+   FLOOR TRADER ROSTER (COLLAPSIBLE LEADERBOARD PANEL)
    ============================================================================ */
 
-.chat-dock {
+.roster-panel {
   position: fixed;
+  top: calc(var(--hud-height) + var(--floor-bar-height) + 46px);
   left: 12px;
-  bottom: 42px;
-  width: 306px;
+  bottom: 44px;
+  width: 390px;
   max-width: calc(100vw - 24px);
   background-color: var(--surface-tint);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(14px);
   border: 1px solid var(--hairline-strong);
-  border-radius: 12px;
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-  pointer-events: auto;
-  z-index: 24;
+  border-radius: 14px;
+  box-shadow: var(--shadow-soft);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+  z-index: 35;
+  transform: translateX(-20px);
+  opacity: 0;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 
-.chat-dock.is-collapsed {
-  width: 190px;
+.roster-panel.is-open {
+  transform: translateX(0);
+  opacity: 1;
 }
 
-.chat-dock.is-collapsed .chat-body {
+.roster-panel[hidden] {
   display: none;
 }
 
-.chat-head {
+.roster-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 9px;
-  background-color: color-mix(in srgb, var(--surface-alt) 85%, transparent);
+  padding: 10px 12px;
+  background-color: color-mix(in srgb, var(--surface-alt) 88%, transparent);
   border-bottom: 1px solid var(--hairline);
+  flex: none;
 }
 
-.chat-dock.is-collapsed .chat-head {
-  border-bottom: none;
-}
-
-.chat-head-left {
+.roster-head-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  min-width: 0;
 }
 
-.chat-title {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--ink);
-}
-
-.chat-floor-pill {
-  padding: 1px 6px;
+.roster-floor-code {
+  padding: 2px 7px;
   border-radius: 999px;
   background-color: var(--active-accent);
   color: var(--on-accent);
-  font-size: 9px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
   font-weight: 700;
+  letter-spacing: 0.05em;
+  flex: none;
 }
 
-.chat-unread-badge {
-  padding: 1px 5px;
-  border-radius: 999px;
-  background-color: var(--tangerine);
-  color: #ffffff;
-  font-size: 9px;
-  font-weight: 700;
+.roster-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.chat-unread-badge[hidden] {
-  display: none;
-}
-
-.chat-toggle-btn {
-  width: 22px;
-  height: 22px;
+.roster-close-btn {
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 6px;
-  border-color: var(--hairline);
+  border-radius: 7px;
+  border: 1px solid var(--hairline-strong);
   background-color: var(--surface);
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1;
+  flex: none;
 }
 
-.chat-toggle-btn:hover {
+.roster-close-btn:hover {
+  background-color: var(--active-accent);
+  border-color: var(--active-accent);
+  color: var(--on-accent);
+}
+
+.roster-stats-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 12px;
+  background-color: color-mix(in srgb, var(--bg-warm) 80%, transparent);
+  border-bottom: 1px solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  flex: none;
+}
+
+.roster-stat-sep {
+  opacity: 0.45;
+}
+
+.roster-stat-pnl {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.roster-stat-pnl[data-tone='positive'] {
+  color: #248a66;
+}
+
+.roster-stat-pnl[data-tone='danger'] {
+  color: #c84455;
+}
+
+.roster-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+  background-color: color-mix(in srgb, var(--surface) 78%, transparent);
+  flex: none;
+}
+
+.roster-sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.roster-sort-pill,
+.roster-filter-pill {
+  height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface);
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.roster-sort-pill:hover,
+.roster-filter-pill:hover {
   border-color: var(--active-accent);
   background-color: var(--active-soft);
   color: var(--ink);
 }
 
-.chat-body {
-  display: flex;
-  flex-direction: column;
-}
-
-.chat-log {
-  max-height: 136px;
-  min-height: 54px;
-  overflow-y: auto;
-  padding: 7px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.chat-empty {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  color: var(--ink-muted);
-  padding: 10px 2px;
-  text-align: center;
-}
-
-.chat-msg {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  font-size: 11px;
-  line-height: 1.35;
-}
-
-.chat-msg-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.chat-msg-time {
-  font-size: 9px;
-  color: var(--ink-muted);
-}
-
-.chat-msg-floor {
-  padding: 0 4px;
-  border-radius: 4px;
-  border: 1px solid var(--hairline-strong);
-  font-size: 8.5px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.chat-msg-handle {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.chat-msg-text {
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  color: var(--ink-soft);
-  word-break: break-word;
-}
-
-.chat-lock-note {
-  padding: 5px 9px;
-  border-top: 1px solid var(--hairline);
-  background-color: var(--bg-warm);
-  font-family: var(--font-sans);
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--ink-soft);
-}
-
-.chat-lock-note[data-tone='warning'] {
-  background-color: color-mix(in srgb, #fbf0cf 70%, var(--surface));
-  color: #6a4c0e;
-}
-
-.chat-lock-note[hidden] {
-  display: none;
-}
-
-.chat-form {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 8px;
-  border-top: 1px solid var(--hairline);
-  background-color: var(--surface);
-}
-
-.chat-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid var(--hairline-strong);
-  background-color: var(--bg);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  color: var(--ink);
-}
-
-.chat-input:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.chat-send-btn {
-  height: 26px;
-  padding: 0 9px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  border-radius: 7px;
+.roster-sort-pill.is-active,
+.roster-filter-pill.is-active {
   background-color: var(--active-accent);
   border-color: var(--active-accent);
   color: var(--on-accent);
+}
+
+.roster-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.roster-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.roster-row {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background-color: color-mix(in srgb, var(--surface) 88%, var(--bg-warm));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   flex: none;
+}
+
+.roster-row:hover {
+  border-color: var(--active-accent);
+  background-color: var(--surface);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
+}
+
+.roster-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.roster-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.roster-rank {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  flex: none;
+}
+
+.roster-name {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roster-demo-pill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background-color: #fef3c7;
+  border: 1px solid #d97706;
+  color: #92400e;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  flex: none;
+}
+
+.roster-pnl {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  flex: none;
+}
+
+.roster-pnl[data-tone='positive'] {
+  color: #248a66;
+}
+
+.roster-pnl[data-tone='danger'] {
+  color: #c84455;
+}
+
+.roster-row-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.archetype-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--bg-warm);
+  color: var(--ink-soft);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex: none;
+}
+
+.archetype-pill[data-archetype='sniper'] {
+  background-color: #dcf5ea;
+  border-color: #68c49e;
+  color: #166549;
+}
+
+.archetype-pill[data-archetype='whale'] {
+  background-color: #dce8ff;
+  border-color: #7ba3f5;
+  color: #1d428a;
+}
+
+.archetype-pill[data-archetype='active-flipper'] {
+  background-color: #fce6db;
+  border-color: #e89b7c;
+  color: #8f3d1e;
+}
+
+.archetype-pill[data-archetype='diamond-hands'] {
+  background-color: #ece4fd;
+  border-color: #b197f0;
+  color: #4c2d91;
+}
+
+.archetype-pill[data-archetype='auto-bot'] {
+  background-color: #e6ebf3;
+  border-color: #9baac4;
+  color: #3c4c6b;
+}
+
+.roster-token-pill {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background-color: var(--bg-warm);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.roster-roi {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.roster-roi[data-tone='positive'] {
+  color: #248a66;
+}
+
+.roster-roi[data-tone='danger'] {
+  color: #c84455;
+}
+
+.roster-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-muted);
+}
+
+.roster-meta-sep {
+  opacity: 0.45;
 }
 
 /* ============================================================================
@@ -1248,6 +1450,15 @@ input:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ticket-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: none;
 }
 
 .ticket-title {
@@ -1674,6 +1885,27 @@ input:focus-visible,
   color: var(--ink-muted);
 }
 
+.drawer-token-stat-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.drawer-token-stat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-token-subline {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .ticket-list-tag {
   font-size: 9.5px;
   font-weight: 700;
@@ -1959,7 +2191,8 @@ input:focus-visible,
 
 @media (max-width: 1120px) {
   .hud-presets-label,
-  .floor-tab-range {
+  .floor-tab-range,
+  .floor-summary-chip {
     display: none;
   }
 
@@ -2034,10 +2267,19 @@ input:focus-visible,
     padding: 4px 8px 4px 5px;
   }
 
-  .chat-dock {
+  .roster-toggle-btn {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 9.5px;
+  }
+
+  .roster-panel {
+    top: calc(var(--hud-height) + var(--floor-bar-height) + 42px);
     left: 8px;
-    bottom: 38px;
-    width: 274px;
+    right: 8px;
+    bottom: 36px;
+    width: auto;
+    max-width: none;
   }
 
   .colophon {
