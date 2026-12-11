@@ -23,6 +23,7 @@ export interface HudCallbacks {
   readonly onSubmitWallet: (rawWallet: string, handle: string) => void;
   readonly onSelectFloor: (floorId: FloorId) => void;
   readonly onSelectTrader: (npc: NpcTrader) => void;
+  readonly onShuffleCrowd?: () => void;
   readonly onToggleSound: () => void;
   readonly onOpenShare: () => void;
 }
@@ -40,7 +41,7 @@ interface FloorButtonRefs {
   readonly yourBadgeEl: HTMLElement;
 }
 
-const MAX_ROSTER_TRADERS = 30;
+const MAX_ROSTER_TRADERS = 100;
 
 const ROSTER_SORT_OPTIONS: readonly { readonly key: RosterSortKey; readonly label: string }[] = [
   { key: 'pnl', label: 'PnL' },
@@ -179,6 +180,7 @@ export class HudController {
   private readonly rosterStatsEl: HTMLElement;
   private readonly rosterSortButtons = new Map<RosterSortKey, HTMLButtonElement>();
   private readonly rosterHumansBtn: HTMLButtonElement;
+  private readonly rosterSearchInput: HTMLInputElement;
   private readonly rosterListEl: HTMLElement;
 
   private floorsData: FloorsResponse | null = null;
@@ -188,6 +190,7 @@ export class HudController {
   private rosterOpen = false;
   private rosterSort: RosterSortKey = 'pnl';
   private rosterHumansOnly = false;
+  private rosterQuery = '';
 
   constructor(elements: HudElements, callbacks: HudCallbacks) {
     this.callbacks = callbacks;
@@ -357,13 +360,34 @@ export class HudController {
     this.rosterTitleEl = createEl('h2', 'roster-title', 'Lobby Roster');
     rosterHeadLeft.append(this.rosterFloorCodeEl, this.rosterTitleEl);
 
+    const rosterHeadActions = createEl('div', 'roster-head-actions');
+    const shuffleBtn = createEl('button', 'roster-shuffle-btn', 'Shuffle crowd');
+    shuffleBtn.type = 'button';
+    shuffleBtn.title = 'Rotate 10 new traders from this floor onto the stage';
+    shuffleBtn.addEventListener('click', () => {
+      this.callbacks.onShuffleCrowd?.();
+    });
+
     const rosterCloseBtn = createEl('button', 'roster-close-btn', '×');
     rosterCloseBtn.type = 'button';
     rosterCloseBtn.setAttribute('aria-label', 'Close trader roster');
     rosterCloseBtn.addEventListener('click', () => this.toggleRoster(false));
-    rosterHead.append(rosterHeadLeft, rosterCloseBtn);
+    rosterHeadActions.append(shuffleBtn, rosterCloseBtn);
+    rosterHead.append(rosterHeadLeft, rosterHeadActions);
 
     this.rosterStatsEl = createEl('div', 'roster-stats-strip');
+
+    this.rosterSearchInput = createEl('input', 'roster-search-input');
+    this.rosterSearchInput.type = 'search';
+    this.rosterSearchInput.placeholder = 'Filter by wallet, token, or archetype...';
+    this.rosterSearchInput.setAttribute('aria-label', 'Filter floor traders');
+    this.rosterSearchInput.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+    });
+    this.rosterSearchInput.addEventListener('input', () => {
+      this.rosterQuery = this.rosterSearchInput.value.trim().toLowerCase();
+      this.renderRoster();
+    });
 
     const rosterControls = createEl('div', 'roster-controls');
     const sortGroup = createEl('div', 'roster-sort-group');
@@ -402,7 +426,13 @@ export class HudController {
     this.rosterListEl = createEl('div', 'roster-list');
     this.rosterListEl.setAttribute('role', 'list');
 
-    elements.rosterPanel.append(rosterHead, this.rosterStatsEl, rosterControls, this.rosterListEl);
+    elements.rosterPanel.append(
+      rosterHead,
+      this.rosterStatsEl,
+      this.rosterSearchInput,
+      rosterControls,
+      this.rosterListEl,
+    );
 
     this.setViewingFloor(2, null);
     this.setSoundEnabled(true);
@@ -660,7 +690,18 @@ export class HudController {
     );
     this.rosterStatsEl.append(liveSpan, sep1, combinedWrap, sep2, splitSpan);
 
-    const filtered = this.rosterHumansOnly ? npcs.filter((npc) => !npc.isAutomated) : [...npcs];
+    let filtered = this.rosterHumansOnly ? npcs.filter((npc) => !npc.isAutomated) : [...npcs];
+    if (this.rosterQuery.length > 0) {
+      const q = this.rosterQuery;
+      filtered = filtered.filter(
+        (npc) =>
+          npc.wallet.toLowerCase().includes(q) ||
+          npc.displayName.toLowerCase().includes(q) ||
+          npc.tokenSymbol.toLowerCase().includes(q) ||
+          npc.tokenName.toLowerCase().includes(q) ||
+          npc.archetype.toLowerCase().includes(q),
+      );
+    }
     filtered.sort((a, b) => compareTraders(a, b, this.rosterSort));
     const visible = filtered.slice(0, MAX_ROSTER_TRADERS);
 

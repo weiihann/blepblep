@@ -366,6 +366,7 @@ export class TowerStage {
   private readonly pedestalPulseTimers: [number, number, number] = [0, 0, 0];
 
   private readonly npcsByFloor = new Map<FloorId, readonly NpcTrader[]>();
+  private readonly crowdOffsetByFloor = new Map<FloorId, number>();
   private readonly npcRuntimes = new Map<string, NpcRuntime>();
   private readonly playerRuntimes = new Map<string, PlayerRuntime>();
   private lastPlayers: readonly OnlinePlayer[] = [];
@@ -455,6 +456,22 @@ export class TowerStage {
     if (floorId === this.floorId) {
       this.rebuildNpcRuntimes(npcs);
     }
+  }
+
+  public shuffleCrowd(): void {
+    const npcs = this.npcsByFloor.get(this.floorId) ?? [];
+    if (npcs.length <= MAX_STAGE_NPCS) {
+      return;
+    }
+    const prev = this.crowdOffsetByFloor.get(this.floorId) ?? 0;
+    const next = (prev + MAX_STAGE_NPCS) % npcs.length;
+    this.crowdOffsetByFloor.set(this.floorId, next);
+    this.npcRuntimes.clear();
+    this.rebuildNpcRuntimes(npcs);
+    for (const rt of this.npcRuntimes.values()) {
+      rt.hopVel = HOP_INITIAL_VEL * 0.65;
+    }
+    this.clearHover();
   }
 
   public setTrendingPools(pools: readonly TrendingPoolSummary[]): void {
@@ -702,7 +719,18 @@ export class TowerStage {
   }
 
   private rebuildNpcRuntimes(npcs: readonly NpcTrader[]): void {
-    const visibleNpcs = npcs.slice(0, MAX_STAGE_NPCS);
+    const visibleNpcs: NpcTrader[] = [];
+    if (npcs.length <= MAX_STAGE_NPCS) {
+      visibleNpcs.push(...npcs);
+    } else {
+      const offset = (this.crowdOffsetByFloor.get(this.floorId) ?? 0) % npcs.length;
+      for (let i = 0; i < MAX_STAGE_NPCS; i += 1) {
+        const npc = npcs[(offset + i) % npcs.length];
+        if (npc) {
+          visibleNpcs.push(npc);
+        }
+      }
+    }
     const keepWallets = new Set<string>();
     const count = Math.max(1, visibleNpcs.length);
 

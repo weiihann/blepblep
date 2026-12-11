@@ -272,6 +272,11 @@ function bootstrap(): void {
       onSelectTrader: (npc) => {
         inspectNpc(npc);
       },
+      onShuffleCrowd: () => {
+        sound.unlock();
+        stage.shuffleCrowd();
+        sound.playBell();
+      },
       onToggleSound: () => {
         const next = !sound.isEnabled();
         sound.setEnabled(next);

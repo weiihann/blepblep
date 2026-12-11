@@ -27,9 +27,9 @@ const COINGECKO_BASE_URL = 'https://pro-api.coingecko.com/api/v3';
 export const CACHE_TTL_MS = 60 * 60 * 1000;
 export const SEED_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_CREDITS = 5_000;
-const MAX_TRENDING_TOKENS = 18;
+const MAX_TRENDING_TOKENS = 34;
 const MIN_NPCS_PER_FLOOR = 5;
-const MAX_NPCS_PER_FLOOR = 30;
+const MAX_NPCS_PER_FLOOR = 100;
 const AUTOMATED_TRADE_THRESHOLD = 1_000;
 const WALLET_AUTOMATED_TRADE_THRESHOLD = 2_500;
 
@@ -1309,10 +1309,11 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       return sampleState;
     }
 
-    const trendingOutcome = await requestJson(
-      '/onchain/networks/solana/trending_pools?page=1&include=base_token',
-    );
-    if (!trendingOutcome.ok) {
+    const [page1Outcome, page2Outcome] = await Promise.all([
+      requestJson('/onchain/networks/solana/trending_pools?page=1&include=base_token'),
+      requestJson('/onchain/networks/solana/trending_pools?page=2&include=base_token'),
+    ]);
+    if (!page1Outcome.ok && !page2Outcome.ok) {
       if (seedState) {
         return seedState;
       }
@@ -1321,7 +1322,23 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       return fallback;
     }
 
-    const trendingPools = extractTrendingTokens(trendingOutcome.data);
+    const seenSeedMints = new Set<string>();
+    const trendingPools: TrendingPoolSummary[] = [];
+    for (const outcome of [page1Outcome, page2Outcome]) {
+      if (!outcome.ok) {
+        continue;
+      }
+      for (const token of extractTrendingTokens(outcome.data)) {
+        if (trendingPools.length >= MAX_TRENDING_TOKENS) {
+          break;
+        }
+        if (seenSeedMints.has(token.tokenAddress)) {
+          continue;
+        }
+        seenSeedMints.add(token.tokenAddress);
+        trendingPools.push(token);
+      }
+    }
     if (trendingPools.length === 0) {
       if (seedState) {
         return seedState;
@@ -1332,7 +1349,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     }
 
     const liveByWallet = new Map<string, NpcTrader>();
-    const SEED_CONCURRENCY = 6;
+    const SEED_CONCURRENCY = 8;
 
     for (let i = 0; i < trendingPools.length; i += SEED_CONCURRENCY) {
       if (creditsSpent >= maxCredits) {

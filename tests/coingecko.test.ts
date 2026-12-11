@@ -244,7 +244,7 @@ describe('CoinGecko service seed job', () => {
     const snapshot = await service.getFloorsSnapshot();
 
     expect(seenHeaders.every((key) => key === 'cg-test-key')).toBe(true);
-    expect(requestedUrls.length).toBe(4);
+    expect(requestedUrls.length).toBe(5);
     expect(requestedUrls.some((url) => url.includes(WSOL_MINT))).toBe(false);
     expect(requestedUrls.some((url) => url.includes(USDC_MINT))).toBe(false);
     expect(requestedUrls.some((url) => url.includes('/wallets/'))).toBe(false);
@@ -313,61 +313,87 @@ describe('CoinGecko service seed job', () => {
 
     now += 59 * 60 * 1000;
     await service.getFloorsSnapshot();
-    expect(requestedUrls.length).toBe(4);
+    expect(requestedUrls.length).toBe(5);
 
     now += 2 * 60 * 1000;
     await service.getFloorsSnapshot();
-    expect(requestedUrls.length).toBe(8);
+    expect(requestedUrls.length).toBe(10);
   });
 
-  test('queries up to 18 trending tokens and retains up to 30 live deduplicated traders per floor', async () => {
+  test('queries up to 34 trending tokens across 2 pages and retains up to 100 live deduplicated traders per floor', async () => {
     const requestedUrls: string[] = [];
-    const tokenMints = Array.from({ length: 20 }, (_, i) => makeSyntheticSolanaAddress(i + 1));
+    const page1Mints = Array.from({ length: 20 }, (_, i) => makeSyntheticSolanaAddress(i + 1));
+    const page2Mints = Array.from({ length: 20 }, (_, i) => makeSyntheticSolanaAddress(i + 21));
 
-    const trendingPayload = {
-      data: tokenMints.map((mint, i) => ({
-        id: `solana_pool_${i}`,
+    const makeTrendingPayload = (mints: readonly string[], offset: number) => ({
+      data: mints.map((mint, i) => ({
+        id: `solana_pool_${offset + i}`,
         type: 'pool',
         attributes: {
-          name: `TOK${i} / SOL`,
+          name: `TOK${offset + i} / SOL`,
           price_change_percentage: { h24: String(5 + i) },
           volume_usd: { h24: String(1_000_000 * (i + 1)) },
         },
         relationships: { base_token: { data: { id: `solana_${mint}` } } },
       })),
-      included: tokenMints.map((mint, i) => ({
+      included: mints.map((mint, i) => ({
         id: `solana_${mint}`,
         type: 'token',
-        attributes: { address: mint, symbol: `TOK${i}`, name: `Token ${i}` },
+        attributes: { address: mint, symbol: `TOK${offset + i}`, name: `Token ${offset + i}` },
       })),
-    };
+    });
 
-    const floor3Wallets = Array.from({ length: 35 }, (_, i) => makeSyntheticSolanaAddress(100 + i));
+    const floor3Wallets = Array.from({ length: 110 }, (_, i) => makeSyntheticSolanaAddress(200 + i));
 
     const mockFetch: FetchLike = async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       requestedUrls.push(url);
 
-      if (url.includes('/trending_pools')) {
-        return jsonResp(trendingPayload);
+      if (url.includes('/trending_pools?page=1')) {
+        return jsonResp(makeTrendingPayload(page1Mints, 0));
+      }
+      if (url.includes('/trending_pools?page=2')) {
+        return jsonResp(makeTrendingPayload(page2Mints, 20));
       }
 
-      if (url.includes(`/tokens/${tokenMints[0]}/top_traders`)) {
+      if (url.includes(`/tokens/${page1Mints[0]}/top_traders`)) {
         return jsonResp({
           data: {
             attributes: {
-              traders: floor3Wallets.map((wallet, idx) => ({
+              traders: floor3Wallets.slice(0, 60).map((wallet, idx) => ({
                 address: wallet,
                 label: null,
-                realized_pnl_usd: String(9_500 - idx * 100),
+                realized_pnl_usd: String(9_800 - idx * 50),
                 unrealized_pnl_usd: '150',
                 total_buy_usd: '5000',
-                total_sell_usd: String(14_500 - idx * 100),
+                total_sell_usd: String(14_800 - idx * 50),
                 average_buy_price_usd: '0.10',
                 average_sell_price_usd: '0.25',
                 token_balance: '1000',
                 total_buy_count: idx < 3 ? 900 : 12,
                 total_sell_count: idx < 3 ? 400 : 10,
+              })),
+            },
+          },
+        });
+      }
+
+      if (url.includes(`/tokens/${page1Mints[1]}/top_traders`)) {
+        return jsonResp({
+          data: {
+            attributes: {
+              traders: floor3Wallets.slice(60).map((wallet, idx) => ({
+                address: wallet,
+                label: null,
+                realized_pnl_usd: String(6_000 - idx * 50),
+                unrealized_pnl_usd: '100',
+                total_buy_usd: '3000',
+                total_sell_usd: String(9_000 - idx * 50),
+                average_buy_price_usd: '0.10',
+                average_sell_price_usd: '0.20',
+                token_balance: '500',
+                total_buy_count: 10,
+                total_sell_count: 8,
               })),
             },
           },
@@ -384,20 +410,19 @@ describe('CoinGecko service seed job', () => {
 
     const snapshot = await service.getFloorsSnapshot();
 
-    expect(snapshot.trendingPools.length).toBe(18);
-    expect(requestedUrls.length).toBe(19);
+    expect(snapshot.trendingPools.length).toBe(34);
+    expect(requestedUrls.length).toBe(36);
 
     const floor3 = snapshot.npcsByFloor[3];
-    expect(floor3.length).toBe(30);
+    expect(floor3.length).toBe(100);
     expect(floor3.every((npc) => !npc.isSample)).toBe(true);
     expect(floor3.every((npc) => !npc.isAutomated)).toBe(true);
-    expect(floor3[0]?.realizedPnlUsd).toBe(9_200);
-    expect(floor3[29]?.realizedPnlUsd).toBe(6_300);
+    expect(floor3[0]?.realizedPnlUsd).toBe(9_650);
 
     expect(snapshot.floorStats[3]).toEqual({
-      totalTraders: 30,
-      liveTraders: 30,
-      humanTraders: 30,
+      totalTraders: 100,
+      liveTraders: 100,
+      humanTraders: 100,
       botTraders: 0,
       combinedRealizedPnlUsd: floor3.reduce((sum, npc) => sum + npc.realizedPnlUsd, 0),
       topTokenSymbol: 'TOK0',

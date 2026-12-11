@@ -791,6 +791,45 @@ input:focus-visible,
   white-space: nowrap;
 }
 
+.roster-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.roster-shuffle-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background-color: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  color: var(--ink-soft);
+}
+
+.roster-shuffle-btn:hover {
+  background-color: var(--active-soft);
+  border-color: var(--active-accent);
+  color: var(--ink);
+}
+
+.roster-search-input {
+  margin: 0 12px 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface);
+  font-size: 11px;
+  color: var(--ink);
+}
+
+.roster-search-input:focus {
+  outline: 2px solid var(--active-accent);
+  outline-offset: 1px;
+}
+
 .roster-close-btn {
   width: 24px;
   height: 24px;
