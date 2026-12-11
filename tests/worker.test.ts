@@ -1,20 +1,78 @@
 import { describe, expect, test } from 'bun:test';
-import { handleWorkerRequest } from '../src/worker/index.ts';
+import {
+  handleWorkerRequest,
+  handleWorkerScheduled,
+  type KVNamespaceLike,
+} from '../src/worker/index.ts';
+
+function createMockKv(): {
+  readonly kv: KVNamespaceLike;
+  readonly store: Map<string, string>;
+  getReads(): number;
+  getWrites(): number;
+} {
+  const store = new Map<string, string>();
+  let reads = 0;
+  let writes = 0;
+  return {
+    kv: {
+      async get(key: string): Promise<string | null> {
+        reads += 1;
+        return store.get(key) ?? null;
+      },
+      async put(key: string, value: string): Promise<void> {
+        writes += 1;
+        store.set(key, value);
+      },
+    },
+    store,
+    getReads: () => reads,
+    getWrites: () => writes,
+  };
+}
 
 describe('Cloudflare Worker adapter', () => {
-  test('serves API routes with edge caching and delegates non-API requests to ASSETS', async () => {
-    const cacheStore = new Map<string, Response>();
-    let cacheWrites = 0;
-    const edgeCache = {
-      async match(req: Request): Promise<Response | undefined> {
-        return cacheStore.get(req.url)?.clone();
-      },
-      async put(req: Request, res: Response): Promise<void> {
-        cacheWrites += 1;
-        cacheStore.set(req.url, res);
-      },
+  test('scheduled cron seeds floors into KV once and /api/floors serves KV with zero CoinGecko calls', async () => {
+    const mockKv = createMockKv();
+    let outboundCalls = 0;
+    const mockFetch = async (): Promise<Response> => {
+      outboundCalls += 1;
+      return new Response(JSON.stringify({ data: [], included: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     };
 
+    const env = {
+      COINGECKO_API_KEY: 'test-key',
+      BLEP_KV: mockKv.kv,
+    };
+
+    await handleWorkerScheduled(env, { fetchFn: mockFetch });
+    expect(mockKv.getWrites()).toBe(1);
+    expect(mockKv.store.has('floors:latest')).toBe(true);
+    const callsAfterCron = outboundCalls;
+    expect(callsAfterCron).toBe(2);
+
+    const res1 = await handleWorkerRequest(
+      new Request('https://blepblep.workers.dev/api/floors'),
+      env,
+      undefined,
+      { fetchFn: mockFetch, edgeCache: null },
+    );
+    const res2 = await handleWorkerRequest(
+      new Request('https://blepblep.workers.dev/api/floors'),
+      env,
+      undefined,
+      { fetchFn: mockFetch, edgeCache: null },
+    );
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    expect(outboundCalls).toBe(callsAfterCron);
+  });
+
+  test('caches per-wallet lookups globally in KV and delegates non-API routes to ASSETS', async () => {
+    const mockKv = createMockKv();
     const waitPromises: Promise<unknown>[] = [];
     const ctx = {
       waitUntil(promise: Promise<unknown>): void {
@@ -23,8 +81,39 @@ describe('Cloudflare Worker adapter', () => {
     };
 
     let assetHits = 0;
+    let outboundCalls = 0;
+    const wallet = '6u9jyRaT1UEWeZR7CLe9CZ5NgX96n1Txmu9Thb9nHmy5';
+    const mockFetch = async (): Promise<Response> => {
+      outboundCalls += 1;
+      return new Response(
+        JSON.stringify({
+          data: {
+            attributes: {
+              wallet_address: wallet,
+              total_realized_pnl_usd: '125000',
+              total_unrealized_pnl_usd: '0',
+              total_tokens: 1,
+              token_stats: [
+                {
+                  network: 'solana',
+                  address: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
+                  symbol: 'WIF',
+                  name: 'dogwifhat',
+                  realized_pnl_usd: '125000',
+                  total_buy_count: 3,
+                  total_sell_count: 3,
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
     const env = {
-      COINGECKO_API_KEY: '',
+      COINGECKO_API_KEY: 'test-key',
+      BLEP_KV: mockKv.kv,
       ASSETS: {
         async fetch(): Promise<Response> {
           assetHits += 1;
@@ -36,7 +125,7 @@ describe('Cloudflare Worker adapter', () => {
     };
 
     const indexRes = await handleWorkerRequest(new Request('https://blepblep.workers.dev/'), env, ctx, {
-      edgeCache,
+      edgeCache: null,
     });
     expect(indexRes.status).toBe(200);
     expect(assetHits).toBe(1);
@@ -45,38 +134,36 @@ describe('Cloudflare Worker adapter', () => {
       new Request('https://blepblep.workers.dev/api/health'),
       env,
       ctx,
-      { edgeCache },
+      { edgeCache: null },
     );
-    expect(healthRes.status).toBe(200);
-    const health = (await healthRes.json()) as { ok: boolean; mode: string };
+    const health = (await healthRes.json()) as { ok: boolean; kvBound: boolean };
     expect(health.ok).toBe(true);
-    expect(health.mode).toBe('sample');
+    expect(health.kvBound).toBe(true);
 
-    const floors1 = await handleWorkerRequest(
-      new Request('https://blepblep.workers.dev/api/floors'),
+    const w1 = await handleWorkerRequest(
+      new Request(`https://blepblep.workers.dev/api/wallet/${wallet}`),
       env,
       ctx,
-      { edgeCache },
+      { fetchFn: mockFetch, edgeCache: null },
     );
     await Promise.all(waitPromises);
-    expect(floors1.status).toBe(200);
-    expect(floors1.headers.get('cache-control')).toContain('max-age=3600');
-    expect(cacheWrites).toBe(1);
+    expect(w1.status).toBe(200);
+    expect(outboundCalls).toBe(1);
 
-    const floors2 = await handleWorkerRequest(
-      new Request('https://blepblep.workers.dev/api/floors'),
+    const w2 = await handleWorkerRequest(
+      new Request(`https://blepblep.workers.dev/api/wallet/${wallet}`),
       env,
       ctx,
-      { edgeCache },
+      { fetchFn: mockFetch, edgeCache: null },
     );
-    expect(floors2.status).toBe(200);
-    expect(cacheWrites).toBe(1);
+    expect(w2.status).toBe(200);
+    expect(outboundCalls).toBe(1);
 
     const badWallet = await handleWorkerRequest(
       new Request('https://blepblep.workers.dev/api/wallet/not-valid'),
       env,
       ctx,
-      { edgeCache },
+      { edgeCache: null },
     );
     expect(badWallet.status).toBe(400);
 
@@ -84,7 +171,7 @@ describe('Cloudflare Worker adapter', () => {
       new Request('https://blepblep.workers.dev/api/token/not-valid/traders'),
       env,
       ctx,
-      { edgeCache },
+      { edgeCache: null },
     );
     expect(badToken.status).toBe(400);
   });

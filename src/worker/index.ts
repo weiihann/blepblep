@@ -9,14 +9,25 @@ export interface AssetsFetcher {
   fetch(request: Request): Promise<Response>;
 }
 
+export interface KVNamespaceLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { readonly expirationTtl?: number }): Promise<void>;
+}
+
 export interface WorkerEnv {
   readonly COINGECKO_API_KEY?: string;
   readonly MAX_CREDITS_PER_PROCESS?: string;
   readonly ASSETS?: AssetsFetcher;
+  readonly BLEP_KV?: KVNamespaceLike;
 }
 
 export interface WorkerExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
+}
+
+export interface ScheduledControllerLike {
+  readonly cron: string;
+  readonly scheduledTime: number;
 }
 
 interface EdgeCache {
@@ -26,6 +37,9 @@ interface EdgeCache {
 
 const DEFAULT_MAX_CREDITS = 5_000;
 const EDGE_CACHE_SECONDS = 3_600;
+const FLOORS_KV_KEY = 'floors:latest';
+const FLOORS_KV_TTL_SECONDS = 86_400;
+const LOOKUP_KV_TTL_SECONDS = 3_600;
 
 function parseEnvInt(raw: string | undefined, fallback: number): number {
   if (!raw) {
@@ -53,6 +67,16 @@ function jsonResponse(body: unknown, status = 200, cacheSeconds = 0): Response {
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': cacheControl,
+    },
+  });
+}
+
+function rawJsonResponse(jsonText: string, cacheSeconds = EDGE_CACHE_SECONDS): Response {
+  return new Response(jsonText, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': `public, max-age=${cacheSeconds}, s-maxage=${cacheSeconds}`,
     },
   });
 }
@@ -87,6 +111,19 @@ function resolveService(
   return service;
 }
 
+export async function handleWorkerScheduled(
+  env: WorkerEnv,
+  options?: { readonly fetchFn?: FetchLike },
+): Promise<void> {
+  const service = resolveService(env, options?.fetchFn);
+  const snapshot = await service.refreshSeed();
+  if (env.BLEP_KV) {
+    await env.BLEP_KV.put(FLOORS_KV_KEY, JSON.stringify(snapshot), {
+      expirationTtl: FLOORS_KV_TTL_SECONDS,
+    });
+  }
+}
+
 export async function handleWorkerRequest(
   request: Request,
   env: WorkerEnv,
@@ -114,12 +151,38 @@ export async function handleWorkerRequest(
     return jsonResponse({
       ok: true,
       mode: stats.mode,
+      kvBound: Boolean(env.BLEP_KV),
       creditsSpent: stats.creditsSpent,
       cachedProfiles: stats.cachedProfiles,
       cachedDetails: stats.cachedDetails,
       cachedTokens: stats.cachedTokens,
       seededAt: stats.seededAt,
     });
+  }
+
+  const runInBackground = (promise: Promise<unknown>): void => {
+    const safe = promise.catch(() => {});
+    if (ctx) {
+      ctx.waitUntil(safe);
+    }
+  };
+
+  if (pathname === '/api/floors') {
+    if (env.BLEP_KV) {
+      const stored = await env.BLEP_KV.get(FLOORS_KV_KEY);
+      if (stored) {
+        return rawJsonResponse(stored, EDGE_CACHE_SECONDS);
+      }
+      const snapshot = await service.getFloorsSnapshot();
+      const serialized = JSON.stringify(snapshot);
+      runInBackground(
+        env.BLEP_KV.put(FLOORS_KV_KEY, serialized, { expirationTtl: FLOORS_KV_TTL_SECONDS }),
+      );
+      return rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
+    }
+
+    const snapshot = await service.getFloorsSnapshot();
+    return jsonResponse(snapshot, 200, EDGE_CACHE_SECONDS);
   }
 
   const edgeCache = options?.edgeCache !== undefined ? options.edgeCache : getDefaultEdgeCache();
@@ -131,20 +194,31 @@ export async function handleWorkerRequest(
     }
   }
 
-  const storeEdgeCache = (response: Response): Response => {
-    if (edgeCache && response.ok) {
-      const writePromise = edgeCache.put(cacheKeyRequest, response.clone()).catch(() => {});
-      if (ctx) {
-        ctx.waitUntil(writePromise);
+  const kvKey = `lookup:${pathname}`;
+  if (env.BLEP_KV) {
+    const kvHit = await env.BLEP_KV.get(kvKey);
+    if (kvHit) {
+      const response = rawJsonResponse(kvHit, EDGE_CACHE_SECONDS);
+      if (edgeCache) {
+        runInBackground(edgeCache.put(cacheKeyRequest, response.clone()));
       }
+      return response;
+    }
+  }
+
+  const storeCaches = (payload: unknown): Response => {
+    const serialized = JSON.stringify(payload);
+    const response = rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
+    if (env.BLEP_KV) {
+      runInBackground(
+        env.BLEP_KV.put(kvKey, serialized, { expirationTtl: LOOKUP_KV_TTL_SECONDS }),
+      );
+    }
+    if (edgeCache) {
+      runInBackground(edgeCache.put(cacheKeyRequest, response.clone()));
     }
     return response;
   };
-
-  if (pathname === '/api/floors') {
-    const snapshot = await service.getFloorsSnapshot();
-    return storeEdgeCache(jsonResponse(snapshot, 200, EDGE_CACHE_SECONDS));
-  }
 
   const detailMatch = /^\/api\/wallet\/([^/]+)\/detail$/.exec(pathname);
   if (detailMatch?.[1]) {
@@ -154,7 +228,7 @@ export async function handleWorkerRequest(
       return jsonResponse({ error: 'Invalid Solana wallet address.' }, 400);
     }
     const detail = await service.lookupWalletDetail(wallet);
-    return storeEdgeCache(jsonResponse(detail, 200, EDGE_CACHE_SECONDS));
+    return storeCaches(detail);
   }
 
   const walletMatch = /^\/api\/wallet\/([^/]+)$/.exec(pathname);
@@ -165,7 +239,7 @@ export async function handleWorkerRequest(
       return jsonResponse({ error: 'Invalid Solana wallet address.' }, 400);
     }
     const profile = await service.lookupWalletProfile(wallet);
-    return storeEdgeCache(jsonResponse(profile, 200, EDGE_CACHE_SECONDS));
+    return storeCaches(profile);
   }
 
   const tokenMatch = /^\/api\/token\/([^/]+)\/traders$/.exec(pathname);
@@ -176,7 +250,7 @@ export async function handleWorkerRequest(
       return jsonResponse({ error: 'Invalid Solana token address.' }, 400);
     }
     const spotlight = await service.lookupTokenSpotlight(tokenAddress);
-    return storeEdgeCache(jsonResponse(spotlight, 200, EDGE_CACHE_SECONDS));
+    return storeCaches(spotlight);
   }
 
   return jsonResponse({ error: 'Not found' }, 404);
@@ -185,5 +259,12 @@ export async function handleWorkerRequest(
 export default {
   fetch(request: Request, env: WorkerEnv, ctx: WorkerExecutionContext): Promise<Response> {
     return handleWorkerRequest(request, env, ctx);
+  },
+  scheduled(
+    _controller: ScheduledControllerLike,
+    env: WorkerEnv,
+    ctx: WorkerExecutionContext,
+  ): void {
+    ctx.waitUntil(handleWorkerScheduled(env));
   },
 };
