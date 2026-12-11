@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   FLOOR_IDS,
+  floorForRealizedPnl,
   parseSolanaAddress,
   type SolanaAddress,
 } from '../src/shared/domain.ts';
@@ -45,7 +46,12 @@ const WHALE_BOT = addr('28RWPC6XPxSxUVjd27KiNRtcHVxKtd6cjms7eBcxiqdV');
 const SKYDECK_SNIPER = addr('9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin');
 const TRADING_HUMAN = addr('HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH');
 const LOBBY_WALLET = addr('vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg');
+const BASEMENT_LOSS_WALLET = addr('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU');
+const BASEMENT_SMALL_WALLET = addr('7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs');
 const ZERO_TRADE_WALLET = addr('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+const SPOTLIGHT_MINT = addr('So11111111111111111111111111111111111111113');
+const WIF_ADDR = addr(WIF_MINT);
+const LEGACY_404_ADDR = addr(LEGACY_404_MINT);
 
 function makeTrendingPayload() {
   return {
@@ -227,6 +233,48 @@ describe('CoinGecko service seed job', () => {
                   total_buy_count: 25,
                   total_sell_count: 20,
                 },
+                {
+                  rank: 2,
+                  address: LOBBY_WALLET,
+                  label: null,
+                  realized_pnl_usd: '1240.00',
+                  unrealized_pnl_usd: '110.00',
+                  total_buy_usd: '2480.00',
+                  total_sell_usd: '3720.00',
+                  average_buy_price_usd: '0.00002',
+                  average_sell_price_usd: '0.00003',
+                  token_balance: '400000',
+                  total_buy_count: 8,
+                  total_sell_count: 7,
+                },
+                {
+                  rank: 3,
+                  address: BASEMENT_SMALL_WALLET,
+                  label: null,
+                  realized_pnl_usd: '280.50',
+                  unrealized_pnl_usd: '12.00',
+                  total_buy_usd: '900.00',
+                  total_sell_usd: '1180.50',
+                  average_buy_price_usd: '0.000025',
+                  average_sell_price_usd: '0.000033',
+                  token_balance: '10000',
+                  total_buy_count: 4,
+                  total_sell_count: 3,
+                },
+                {
+                  rank: 4,
+                  address: BASEMENT_LOSS_WALLET,
+                  label: null,
+                  realized_pnl_usd: '-640.00',
+                  unrealized_pnl_usd: '-40.00',
+                  total_buy_usd: '2000.00',
+                  total_sell_usd: '1360.00',
+                  average_buy_price_usd: '0.00004',
+                  average_sell_price_usd: '0.000027',
+                  token_balance: '0',
+                  total_buy_count: 6,
+                  total_sell_count: 6,
+                },
               ],
             },
           },
@@ -250,6 +298,7 @@ describe('CoinGecko service seed job', () => {
     expect(requestedUrls.some((url) => url.includes('/wallets/'))).toBe(false);
 
     expect(snapshot.source).toBe('live-coingecko');
+    expect('onlineCounts' in snapshot).toBe(false);
     expect(snapshot.trendingPools.map((p) => p.symbol)).toEqual(['WIF', 'RAY', 'BONK']);
 
     const floor5 = snapshot.npcsByFloor[5];
@@ -280,13 +329,23 @@ describe('CoinGecko service seed job', () => {
     expect(floor3First?.roiPct).toBeCloseTo(50, 5);
     expect(floor3First?.archetype).toBe('Active Flipper');
 
+    const floor2First = snapshot.npcsByFloor[2][0];
+    expect(floor2First?.wallet).toBe(LOBBY_WALLET);
+    expect(floor2First?.source).toBe('live-coingecko');
+
+    const floor1 = snapshot.npcsByFloor[1];
+    expect(floor1[0]?.wallet).toBe(BASEMENT_LOSS_WALLET);
+    expect(floor1[0]?.source).toBe('live-coingecko');
+    expect(floor1[1]?.wallet).toBe(BASEMENT_SMALL_WALLET);
+    expect(floor1[1]?.source).toBe('live-coingecko');
+
     for (const floorId of FLOOR_IDS) {
       expect(snapshot.npcsByFloor[floorId].length).toBe(5);
       for (const npc of snapshot.npcsByFloor[floorId]) {
         expect(parseSolanaAddress(npc.wallet)).not.toBeNull();
+        expect(floorForRealizedPnl(npc.realizedPnlUsd)).toBe(floorId);
       }
     }
-    expect(snapshot.npcsByFloor[1].every((npc) => npc.source === 'sample')).toBe(true);
 
     expect(snapshot.floorStats[5].totalTraders).toBe(5);
     expect(snapshot.floorStats[5].liveTraders).toBe(2);
@@ -299,8 +358,8 @@ describe('CoinGecko service seed job', () => {
     );
 
     expect(snapshot.floorStats[1].totalTraders).toBe(5);
-    expect(snapshot.floorStats[1].liveTraders).toBe(0);
-    expect(snapshot.floorStats[1].topTokenSymbol).toBe(snapshot.npcsByFloor[1][0]?.tokenSymbol ?? null);
+    expect(snapshot.floorStats[1].liveTraders).toBe(2);
+    expect(snapshot.floorStats[1].topTokenSymbol).toBe('BONK');
 
     const f5Preset = snapshot.presets.find((p) => p.floorHint === 5);
     const f4Preset = snapshot.presets.find((p) => p.floorHint === 4);
@@ -309,7 +368,7 @@ describe('CoinGecko service seed job', () => {
     expect(f5Preset?.wallet).toBe(WHALE_HUMAN);
     expect(f4Preset?.wallet).toBe(SKYDECK_SNIPER);
     expect(f3Preset?.wallet).toBe(TRADING_HUMAN);
-    expect(f1Preset).toBeDefined();
+    expect(f1Preset?.wallet).toBe(BASEMENT_LOSS_WALLET);
 
     now += 59 * 60 * 1000;
     await service.getFloorsSnapshot();
@@ -667,7 +726,7 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
 
     const zeroProfile = await service.lookupWalletProfile(ZERO_TRADE_WALLET);
     expect(zeroProfile.realizedPnlUsd).toBe(0);
-    expect(zeroProfile.earnedFloor).toBe(2);
+    expect(zeroProfile.earnedFloor).toBe(1);
     expect(zeroProfile.totalBuys).toBe(0);
     expect(zeroProfile.totalSells).toBe(0);
     expect(zeroProfile.winRatePct).toBeNull();
@@ -749,6 +808,7 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
         expect(npc.source).toBe('sample');
         expect(npc.isSample).toBe(true);
         expect(parseSolanaAddress(npc.wallet)).not.toBeNull();
+        expect(floorForRealizedPnl(npc.realizedPnlUsd)).toBe(floorId);
       }
     }
 
@@ -761,5 +821,187 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
     expect(detail.profile.wallet).toBe(WHALE_HUMAN);
     expect(detail.balances).toEqual([]);
     expect(detail.recentSwaps).toEqual([]);
+  });
+});
+
+describe('CoinGecko Token Spotlight', () => {
+  test('parses 50 live traders, fetches token metadata in parallel when unseeded, reuses trendingPools metadata, and caches for 60 minutes', async () => {
+    const requestedUrls: string[] = [];
+    let now = 1_750_000_000_000;
+
+    const pnls = [
+      ...Array.from({ length: 10 }, (_, i) => 250_000 - i * 10_000),
+      ...Array.from({ length: 10 }, (_, i) => 60_000 - i * 4_000),
+      ...Array.from({ length: 10 }, (_, i) => 12_000 - i * 800),
+      ...Array.from({ length: 10 }, (_, i) => 2_200 - i * 150),
+      ...Array.from({ length: 10 }, (_, i) => 400 - i * 120),
+    ];
+    const tradersPayload = pnls.map((pnl, i) => ({
+      rank: i + 1,
+      address: makeSyntheticSolanaAddress(500 + i),
+      label: i === 0 ? 'TopCat' : null,
+      realized_pnl_usd: String(pnl),
+      unrealized_pnl_usd: i % 2 === 0 ? '500.25' : null,
+      total_buy_usd: '10000',
+      total_sell_usd: String(Math.max(0, 10_000 + pnl)),
+      average_buy_price_usd: '0.12',
+      average_sell_price_usd: '0.24',
+      token_balance: '1250.5',
+      total_buy_count: i === 1 ? 700 : 4,
+      total_sell_count: i === 1 ? 500 : 3,
+    }));
+
+    const mockFetch: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+
+      if (url.includes('/trending_pools')) {
+        return jsonResp(makeTrendingPayload());
+      }
+      if (url.includes(`/tokens/${SPOTLIGHT_MINT}/top_traders`)) {
+        return jsonResp({ data: { attributes: { traders: tradersPayload } } });
+      }
+      if (url.endsWith(`/tokens/${SPOTLIGHT_MINT}`)) {
+        return jsonResp({
+          data: {
+            attributes: {
+              address: SPOTLIGHT_MINT,
+              symbol: 'MEOW',
+              name: 'Meow Coin',
+              price_usd: '0.425',
+              volume_usd: { h24: '18500000.5' },
+            },
+          },
+        });
+      }
+      if (url.includes(`/tokens/${WIF_MINT}/top_traders`)) {
+        return jsonResp({ data: { attributes: { traders: tradersPayload.slice(0, 5) } } });
+      }
+      return jsonResp({ error: 'not found' }, 404);
+    };
+
+    const service = createCoinGeckoService({
+      apiKey: 'cg-test-key',
+      fetchFn: mockFetch,
+      nowFn: () => now,
+    });
+
+    const spotlight = await service.lookupTokenSpotlight(SPOTLIGHT_MINT);
+    expect(requestedUrls.length).toBe(2);
+    expect(requestedUrls.some((u) => u.includes(`/tokens/${SPOTLIGHT_MINT}/top_traders?traders=50&sort=realized_pnl_usd_desc`))).toBe(true);
+    expect(requestedUrls.some((u) => u.endsWith(`/tokens/${SPOTLIGHT_MINT}`))).toBe(true);
+
+    expect(spotlight.source).toBe('live-coingecko');
+    expect(spotlight.tokenAddress).toBe(SPOTLIGHT_MINT);
+    expect(spotlight.symbol).toBe('MEOW');
+    expect(spotlight.name).toBe('Meow Coin');
+    expect(spotlight.priceUsd).toBe(0.425);
+    expect(spotlight.volume24hUsd).toBe(18_500_000.5);
+    expect(spotlight.traders.length).toBe(50);
+    expect(spotlight.traders.every((t) => !t.isSample && t.source === 'live-coingecko')).toBe(true);
+    expect(spotlight.traders[0]?.displayName).toBe('TopCat');
+    expect(spotlight.traders[0]?.avgBuyPriceUsd).toBe(0.12);
+    expect(spotlight.traders[0]?.avgSellPriceUsd).toBe(0.24);
+    expect(spotlight.traders[0]?.tokenBalance).toBe(1250.5);
+    expect(spotlight.traders[0]?.roiPct).toBeCloseTo(2500, 5);
+    expect(spotlight.traders[0]?.archetype).toBe('Whale');
+    expect(spotlight.traders[1]?.archetype).toBe('Auto Bot');
+    expect(spotlight.countsByFloor).toEqual({ 1: 10, 2: 10, 3: 10, 4: 10, 5: 10 });
+    expect(spotlight.combinedRealizedPnlUsd).toBeCloseTo(
+      pnls.reduce((sum, v) => sum + v, 0),
+      5,
+    );
+    expect(service.getStats().cachedTokens).toBe(1);
+
+    now += 30 * 60 * 1000;
+    const cached = await service.lookupTokenSpotlight(SPOTLIGHT_MINT);
+    expect(cached).toEqual(spotlight);
+    expect(requestedUrls.length).toBe(2);
+
+    now += CACHE_TTL_MS + 1;
+    await service.lookupTokenSpotlight(SPOTLIGHT_MINT);
+    expect(requestedUrls.length).toBe(4);
+
+    await service.getFloorsSnapshot();
+    const callsBeforeWif = requestedUrls.length;
+    const wifSpotlight = await service.lookupTokenSpotlight(WIF_ADDR);
+    expect(requestedUrls.length).toBe(callsBeforeWif + 1);
+    expect(wifSpotlight.symbol).toBe('WIF');
+    expect(wifSpotlight.name).toBe('dogwifhat');
+    expect(wifSpotlight.priceChange24hPct).toBe(16.45);
+    expect(wifSpotlight.volume24hUsd).toBe(41_250_000.5);
+    expect(wifSpotlight.traders.length).toBe(5);
+  });
+
+  test('returns empty live traders array on 404 token without throwing and caches result', async () => {
+    let calls = 0;
+    let now = 1_750_000_000_000;
+
+    const mockFetch: FetchLike = async (input) => {
+      calls += 1;
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/top_traders')) {
+        return jsonResp({ error: 'Token predates Sep 2023' }, 404);
+      }
+      return jsonResp({
+        data: {
+          attributes: {
+            address: LEGACY_404_MINT,
+            symbol: 'RAY',
+            name: 'Raydium',
+            price_usd: '2.15',
+            volume_usd: { h24: '9500000' },
+          },
+        },
+      });
+    };
+
+    const service = createCoinGeckoService({
+      apiKey: 'cg-test-key',
+      fetchFn: mockFetch,
+      nowFn: () => now,
+    });
+
+    const spotlight = await service.lookupTokenSpotlight(LEGACY_404_ADDR);
+    expect(spotlight.source).toBe('live-coingecko');
+    expect(spotlight.symbol).toBe('RAY');
+    expect(spotlight.name).toBe('Raydium');
+    expect(spotlight.priceUsd).toBe(2.15);
+    expect(spotlight.traders).toEqual([]);
+    expect(spotlight.countsByFloor).toEqual({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 });
+    expect(spotlight.combinedRealizedPnlUsd).toBe(0);
+    expect(calls).toBe(2);
+
+    now += 10 * 60 * 1000;
+    await service.lookupTokenSpotlight(LEGACY_404_ADDR);
+    expect(calls).toBe(2);
+  });
+
+  test('serves sample token spotlight with zero network calls when API key is absent', async () => {
+    let calls = 0;
+    const mockFetch: FetchLike = async () => {
+      calls += 1;
+      throw new Error('Should not be called without API key');
+    };
+
+    const service = createCoinGeckoService({
+      apiKey: '',
+      fetchFn: mockFetch,
+    });
+
+    const wifSample = await service.lookupTokenSpotlight(WIF_ADDR);
+    expect(calls).toBe(0);
+    expect(wifSample.source).toBe('sample');
+    expect(wifSample.symbol).toBe('WIF');
+    expect(wifSample.traders.length).toBeGreaterThan(0);
+    expect(wifSample.traders.every((t) => t.isSample && t.tokenAddress === WIF_MINT)).toBe(true);
+
+    const customSample = await service.lookupTokenSpotlight(SPOTLIGHT_MINT);
+    expect(calls).toBe(0);
+    expect(customSample.source).toBe('sample');
+    expect(customSample.tokenAddress).toBe(SPOTLIGHT_MINT);
+    expect(customSample.traders.length).toBeGreaterThan(0);
+    expect(customSample.traders.every((t) => t.tokenAddress === SPOTLIGHT_MINT)).toBe(true);
+    expect(service.getStats().cachedTokens).toBe(2);
   });
 });

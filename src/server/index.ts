@@ -1,26 +1,13 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { Server, ServerWebSocket } from 'bun';
-import {
-  clientWsMessageSchema,
-  parseSolanaAddress,
-  type FloorId,
-  type ServerWsMessage,
-} from '../shared/domain.ts';
+import type { Server } from 'bun';
+import { parseSolanaAddress } from '../shared/domain.ts';
 import {
   SEED_REFRESH_INTERVAL_MS,
   createCoinGeckoService,
   type CoinGeckoService,
   type FetchLike,
 } from './coingecko.ts';
-import { RoomManager, type RoomActionResult } from './rooms.ts';
-
-interface WsData {
-  readonly sessionId: string;
-  floorId: FloorId | null;
-  closed: boolean;
-  joinSeq: number;
-}
 
 export interface AppOptions {
   readonly port?: number;
@@ -35,18 +22,13 @@ export interface AppOptions {
 
 export interface BlepApp {
   readonly service: CoinGeckoService;
-  readonly rooms: RoomManager;
-  start(portOverride?: number): Server<WsData>;
+  start(portOverride?: number): Server<undefined>;
   stop(): void;
-  handleRequest(req: Request, server?: Server<WsData>): Promise<Response | undefined>;
+  handleRequest(req: Request): Promise<Response>;
 }
 
 const DEFAULT_PORT = 8788;
 const DEFAULT_MAX_CREDITS = 5_000;
-
-function floorTopic(floorId: FloorId): string {
-  return `floor:${floorId}`;
-}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -66,13 +48,11 @@ function parseEnvInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-function sendWsMessage(ws: ServerWebSocket<WsData>, message: ServerWsMessage): void {
-  if (ws.data.closed) {
-    return;
-  }
+function safeDecodeSegment(raw: string): string | null {
   try {
-    ws.send(JSON.stringify(message));
+    return decodeURIComponent(raw);
   } catch {
+    return null;
   }
 }
 
@@ -100,43 +80,13 @@ export function createApp(options: AppOptions = {}): BlepApp {
     fetchFn: options.fetchFn,
     nowFn: options.nowFn,
   });
-  const rooms = new RoomManager({ nowFn: options.nowFn });
 
-  let runningServer: Server<WsData> | null = null;
+  let runningServer: Server<undefined> | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
-  function applyResult(ws: ServerWebSocket<WsData>, result: RoomActionResult): void {
-    if (result.floorTransition) {
-      const { from, to } = result.floorTransition;
-      if (from !== null && from !== to) {
-        ws.unsubscribe(floorTopic(from));
-      }
-      if (to !== null && from !== to && !ws.data.closed) {
-        ws.subscribe(floorTopic(to));
-      }
-      ws.data.floorId = to;
-    }
-
-    for (const broadcast of result.broadcasts) {
-      const payload = JSON.stringify(broadcast.message);
-      const topic = floorTopic(broadcast.floorId);
-      if (broadcast.excludeSessionId === ws.data.sessionId && !ws.data.closed) {
-        ws.publish(topic, payload);
-      } else if (runningServer) {
-        runningServer.publish(topic, payload);
-      }
-    }
-
-    if (result.self && !ws.data.closed) {
-      sendWsMessage(ws, result.self);
-    }
-  }
-
   async function serveStatic(pathname: string): Promise<Response> {
-    let decodedPath: string;
-    try {
-      decodedPath = decodeURIComponent(pathname);
-    } catch {
+    const decodedPath = safeDecodeSegment(pathname);
+    if (decodedPath === null) {
       return new Response('Bad request', { status: 400 });
     }
 
@@ -163,30 +113,9 @@ export function createApp(options: AppOptions = {}): BlepApp {
     return new Response('Not found', { status: 404 });
   }
 
-  async function handleRequest(
-    req: Request,
-    server?: Server<WsData>,
-  ): Promise<Response | undefined> {
+  async function handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const { pathname } = url;
-
-    if (pathname === '/ws') {
-      if (!server) {
-        return jsonResponse({ error: 'WebSocket server unavailable' }, 503);
-      }
-      const upgraded = server.upgrade(req, {
-        data: {
-          sessionId: crypto.randomUUID(),
-          floorId: null,
-          closed: false,
-          joinSeq: 0,
-        },
-      });
-      if (upgraded) {
-        return undefined;
-      }
-      return jsonResponse({ error: 'WebSocket upgrade failed' }, 400);
-    }
 
     if (req.method === 'GET' && pathname === '/api/health') {
       const stats = service.getStats();
@@ -196,13 +125,13 @@ export function createApp(options: AppOptions = {}): BlepApp {
         creditsSpent: stats.creditsSpent,
         cachedProfiles: stats.cachedProfiles,
         cachedDetails: stats.cachedDetails,
-        onlineCounts: rooms.getOnlineCounts(),
+        cachedTokens: stats.cachedTokens,
         seededAt: stats.seededAt,
       });
     }
 
     if (req.method === 'GET' && pathname === '/api/floors') {
-      const snapshot = await service.getFloorsSnapshot(rooms.getOnlineCounts());
+      const snapshot = await service.getFloorsSnapshot();
       return jsonResponse(snapshot);
     }
 
@@ -211,8 +140,8 @@ export function createApp(options: AppOptions = {}): BlepApp {
       const segments = rest.split('/').filter(Boolean);
 
       if (segments.length === 1) {
-        const rawAddress = decodeURIComponent(segments[0] ?? '');
-        const wallet = parseSolanaAddress(rawAddress);
+        const decoded = safeDecodeSegment(segments[0] ?? '');
+        const wallet = decoded ? parseSolanaAddress(decoded) : null;
         if (!wallet) {
           return jsonResponse({ error: 'Invalid Solana wallet address' }, 400);
         }
@@ -221,13 +150,30 @@ export function createApp(options: AppOptions = {}): BlepApp {
       }
 
       if (segments.length === 2 && segments[1] === 'detail') {
-        const rawAddress = decodeURIComponent(segments[0] ?? '');
-        const wallet = parseSolanaAddress(rawAddress);
+        const decoded = safeDecodeSegment(segments[0] ?? '');
+        const wallet = decoded ? parseSolanaAddress(decoded) : null;
         if (!wallet) {
           return jsonResponse({ error: 'Invalid Solana wallet address' }, 400);
         }
         const detail = await service.lookupWalletDetail(wallet);
         return jsonResponse(detail);
+      }
+
+      return jsonResponse({ error: 'Not found' }, 404);
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/token/')) {
+      const rest = pathname.slice('/api/token/'.length);
+      const segments = rest.split('/').filter(Boolean);
+
+      if (segments.length === 2 && segments[1] === 'traders') {
+        const decoded = safeDecodeSegment(segments[0] ?? '');
+        const tokenAddress = decoded ? parseSolanaAddress(decoded) : null;
+        if (!tokenAddress) {
+          return jsonResponse({ error: 'Invalid Solana token address' }, 400);
+        }
+        const spotlight = await service.lookupTokenSpotlight(tokenAddress);
+        return jsonResponse(spotlight);
       }
 
       return jsonResponse({ error: 'Not found' }, 404);
@@ -244,95 +190,15 @@ export function createApp(options: AppOptions = {}): BlepApp {
     return new Response('Method not allowed', { status: 405 });
   }
 
-  async function handleWsMessage(
-    ws: ServerWebSocket<WsData>,
-    rawMessage: string | Buffer,
-  ): Promise<void> {
-    let rawJson: unknown;
-    try {
-      const text = typeof rawMessage === 'string' ? rawMessage : rawMessage.toString('utf8');
-      rawJson = JSON.parse(text);
-    } catch {
-      sendWsMessage(ws, {
-        type: 'error',
-        code: 'INVALID_MESSAGE',
-        message: 'Message must be valid JSON.',
-      });
-      return;
-    }
-
-    const parsed = clientWsMessageSchema.safeParse(rawJson);
-    if (!parsed.success) {
-      sendWsMessage(ws, {
-        type: 'error',
-        code: 'INVALID_MESSAGE',
-        message: 'Invalid WebSocket message payload.',
-      });
-      return;
-    }
-
-    const msg = parsed.data;
-    switch (msg.type) {
-      case 'join': {
-        const wallet = parseSolanaAddress(msg.wallet);
-        if (!wallet) {
-          sendWsMessage(ws, {
-            type: 'error',
-            code: 'INVALID_WALLET',
-            message: 'Invalid Solana wallet address.',
-          });
-          return;
-        }
-        ws.data.joinSeq += 1;
-        const seq = ws.data.joinSeq;
-        const profile = await service.lookupWalletProfile(wallet);
-        if (ws.data.closed || ws.data.joinSeq !== seq) {
-          return;
-        }
-        const result = rooms.join(ws.data.sessionId, profile, msg.handle, msg.viewingFloor);
-        applyResult(ws, result);
-        return;
-      }
-      case 'switch_floor': {
-        const result = rooms.switchFloor(ws.data.sessionId, msg.viewingFloor);
-        applyResult(ws, result);
-        return;
-      }
-      case 'move': {
-        const result = rooms.move(ws.data.sessionId, msg.x, msg.facing);
-        applyResult(ws, result);
-        return;
-      }
-      case 'action': {
-        const result = rooms.action(ws.data.sessionId, msg.action);
-        applyResult(ws, result);
-        return;
-      }
-    }
-  }
-
-  function start(portOverride?: number): Server<WsData> {
+  function start(portOverride?: number): Server<undefined> {
     if (runningServer) {
       return runningServer;
     }
     const listenPort = portOverride ?? port;
-    runningServer = Bun.serve<WsData>({
+    runningServer = Bun.serve({
       port: listenPort,
       idleTimeout: 30,
-      fetch: (req, server) => handleRequest(req, server),
-      websocket: {
-        message(ws, message) {
-          void handleWsMessage(ws, message);
-        },
-        close(ws) {
-          ws.data.closed = true;
-          if (ws.data.floorId !== null) {
-            ws.unsubscribe(floorTopic(ws.data.floorId));
-          }
-          const result = rooms.leave(ws.data.sessionId);
-          applyResult(ws, result);
-        },
-      },
+      fetch: (req) => handleRequest(req),
     });
 
     if (enableRefreshTimer && seedIntervalMs > 0) {
@@ -358,7 +224,6 @@ export function createApp(options: AppOptions = {}): BlepApp {
 
   return {
     service,
-    rooms,
     start,
     stop,
     handleRequest,

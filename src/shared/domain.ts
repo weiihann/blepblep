@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 declare const solanaAddressBrand: unique symbol;
 
 export type SolanaAddress = string & { readonly [solanaAddressBrand]: 'SolanaAddress' };
@@ -33,6 +31,8 @@ export type TraderArchetype =
   | 'Active Flipper'
   | 'Diamond Hands';
 
+export type CameraViewMode = 'tower' | 'floor';
+
 export interface FloorSpec {
   readonly id: FloorId;
   readonly code: string;
@@ -53,10 +53,10 @@ export const FLOORS: Readonly<Record<FloorId, FloorSpec>> = {
     id: 1,
     code: 'F1',
     name: 'Basement',
-    tagline: 'Paper hands, red candles, and warm tea',
-    rangeLabel: 'Under $0',
+    tagline: 'Paper hands, small wins, and warm tea',
+    rangeLabel: 'Under $500',
     minRealizedPnlUsd: null,
-    maxRealizedPnlUsd: 0,
+    maxRealizedPnlUsd: 500,
     accentHex: '#6B7EA8',
     softHex: '#DCE3F0',
     atmosphere: 'rain',
@@ -65,10 +65,10 @@ export const FLOORS: Readonly<Record<FloorId, FloorSpec>> = {
     id: 2,
     code: 'F2',
     name: 'Lobby',
-    tagline: 'Fresh wallets finding their first green trade',
-    rangeLabel: '$0 to $1K',
-    minRealizedPnlUsd: 0,
-    maxRealizedPnlUsd: 1_000,
+    tagline: 'Rising wallets building their first stack',
+    rangeLabel: '$500 to $2.5K',
+    minRealizedPnlUsd: 500,
+    maxRealizedPnlUsd: 2_500,
     accentHex: '#47B58F',
     softHex: '#D8F1E7',
     atmosphere: 'meadow',
@@ -78,9 +78,9 @@ export const FLOORS: Readonly<Record<FloorId, FloorSpec>> = {
     code: 'F3',
     name: 'Trading Floor',
     tagline: 'Active trench flippers riding daily volume',
-    rangeLabel: '$1K to $10K',
-    minRealizedPnlUsd: 1_000,
-    maxRealizedPnlUsd: 10_000,
+    rangeLabel: '$2.5K to $15K',
+    minRealizedPnlUsd: 2_500,
+    maxRealizedPnlUsd: 15_000,
     accentHex: '#4C7CF0',
     softHex: '#DCE7FE',
     atmosphere: 'trading',
@@ -90,8 +90,8 @@ export const FLOORS: Readonly<Record<FloorId, FloorSpec>> = {
     code: 'F4',
     name: 'Sky Deck',
     tagline: 'Consistent winners sizing into long-tail runs',
-    rangeLabel: '$10K to $100K',
-    minRealizedPnlUsd: 10_000,
+    rangeLabel: '$15K to $100K',
+    minRealizedPnlUsd: 15_000,
     maxRealizedPnlUsd: 100_000,
     accentHex: '#E88677',
     softHex: '#FADFD9',
@@ -155,13 +155,13 @@ export function parseFloorId(raw: unknown): FloorId | null {
 }
 
 export function floorForRealizedPnl(realizedPnlUsd: number): FloorId {
-  if (!Number.isFinite(realizedPnlUsd) || realizedPnlUsd < 0) {
+  if (!Number.isFinite(realizedPnlUsd) || realizedPnlUsd < 500) {
     return 1;
   }
-  if (realizedPnlUsd < 1_000) {
+  if (realizedPnlUsd < 2_500) {
     return 2;
   }
-  if (realizedPnlUsd < 10_000) {
+  if (realizedPnlUsd < 15_000) {
     return 3;
   }
   if (realizedPnlUsd < 100_000) {
@@ -218,10 +218,10 @@ export function shortAddress(address: string): string {
 }
 
 export function moodForPnl(realizedPnlUsd: number, floorId: FloorId): CritterMood {
-  if (realizedPnlUsd <= -500) {
+  if (realizedPnlUsd < 0) {
     return 'worried';
   }
-  if (realizedPnlUsd < 0) {
+  if (floorId === 1) {
     return 'sleepy';
   }
   if (floorId === 5) {
@@ -438,7 +438,6 @@ export interface FloorsResponse {
   readonly floors: readonly FloorSpec[];
   readonly npcsByFloor: Readonly<Record<FloorId, readonly NpcTrader[]>>;
   readonly floorStats: Readonly<Record<FloorId, FloorStats>>;
-  readonly onlineCounts: Readonly<Record<FloorId, number>>;
   readonly trendingPools: readonly TrendingPoolSummary[];
   readonly seededAt: number;
   readonly source: TraderSource;
@@ -449,21 +448,30 @@ export interface FloorsResponse {
   }[];
 }
 
-export interface OnlinePlayer {
-  readonly sessionId: string;
+export interface TokenSpotlightResponse {
+  readonly tokenAddress: SolanaAddress;
+  readonly symbol: string;
+  readonly name: string;
+  readonly priceUsd: number | null;
+  readonly priceChange24hPct: number | null;
+  readonly volume24hUsd: number | null;
+  readonly traders: readonly NpcTrader[];
+  readonly countsByFloor: Readonly<Record<FloorId, number>>;
+  readonly combinedRealizedPnlUsd: number;
+  readonly source: TraderSource;
+  readonly cachedAt: number;
+}
+
+export interface LocalAvatar {
   readonly wallet: SolanaAddress;
   readonly handle: string;
   readonly earnedFloor: FloorId;
-  readonly viewingFloor: FloorId;
   readonly realizedPnlUsd: number;
   readonly topTokenSymbol: string | null;
   readonly species: CritterSpecies;
   readonly accentColor: string;
   readonly mood: CritterMood;
   readonly seed: number;
-  readonly x: number;
-  readonly facing: 1 | -1;
-  readonly lastActionAt: number;
 }
 
 export const MAX_HANDLE_LENGTH = 20;
@@ -475,71 +483,3 @@ export function sanitizeText(raw: string, maxLength: number): string {
     .trim();
   return cleaned.slice(0, maxLength).trimEnd();
 }
-
-const floorIdSchema = z.union([
-  z.literal(1),
-  z.literal(2),
-  z.literal(3),
-  z.literal(4),
-  z.literal(5),
-]);
-
-export const clientWsMessageSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('join'),
-    wallet: z.string().min(32).max(44),
-    handle: z.string().max(40).optional(),
-    viewingFloor: floorIdSchema,
-  }),
-  z.object({
-    type: z.literal('switch_floor'),
-    viewingFloor: floorIdSchema,
-  }),
-  z.object({
-    type: z.literal('move'),
-    x: z.number().min(0).max(1),
-    facing: z.union([z.literal(1), z.literal(-1)]),
-  }),
-  z.object({
-    type: z.literal('action'),
-    action: z.literal('hop'),
-  }),
-]);
-
-export type ClientWsMessage = z.infer<typeof clientWsMessageSchema>;
-
-export type ServerWsMessage =
-  | {
-      readonly type: 'room_state';
-      readonly selfSessionId: string;
-      readonly floorId: FloorId;
-      readonly players: readonly OnlinePlayer[];
-      readonly onlineCounts: Readonly<Record<FloorId, number>>;
-    }
-  | {
-      readonly type: 'player_joined';
-      readonly player: OnlinePlayer;
-      readonly onlineCounts: Readonly<Record<FloorId, number>>;
-    }
-  | {
-      readonly type: 'player_left';
-      readonly sessionId: string;
-      readonly floorId: FloorId;
-      readonly onlineCounts: Readonly<Record<FloorId, number>>;
-    }
-  | {
-      readonly type: 'player_moved';
-      readonly sessionId: string;
-      readonly x: number;
-      readonly facing: 1 | -1;
-    }
-  | {
-      readonly type: 'player_action';
-      readonly sessionId: string;
-      readonly action: 'hop';
-    }
-  | {
-      readonly type: 'error';
-      readonly code: 'INVALID_MESSAGE' | 'INVALID_WALLET' | 'RATE_LIMITED' | 'NOT_JOINED';
-      readonly message: string;
-    };

@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
   classifyTraderArchetype,
-  clientWsMessageSchema,
   computeRoiPct,
   critterStyleForWallet,
   floorForRealizedPnl,
@@ -17,13 +16,14 @@ import {
 describe('floor classification and trader archetypes', () => {
   test('maps realized PnL across all 5 floor boundaries', () => {
     expect(floorForRealizedPnl(-50_000)).toBe(1);
-    expect(floorForRealizedPnl(-0.01)).toBe(1);
+    expect(floorForRealizedPnl(0)).toBe(1);
+    expect(floorForRealizedPnl(499.99)).toBe(1);
     expect(floorForRealizedPnl(Number.NaN)).toBe(1);
-    expect(floorForRealizedPnl(0)).toBe(2);
-    expect(floorForRealizedPnl(999.99)).toBe(2);
-    expect(floorForRealizedPnl(1_000)).toBe(3);
-    expect(floorForRealizedPnl(9_999.99)).toBe(3);
-    expect(floorForRealizedPnl(10_000)).toBe(4);
+    expect(floorForRealizedPnl(500)).toBe(2);
+    expect(floorForRealizedPnl(2_499.99)).toBe(2);
+    expect(floorForRealizedPnl(2_500)).toBe(3);
+    expect(floorForRealizedPnl(14_999.99)).toBe(3);
+    expect(floorForRealizedPnl(15_000)).toBe(4);
     expect(floorForRealizedPnl(99_999.99)).toBe(4);
     expect(floorForRealizedPnl(100_000)).toBe(5);
     expect(floorForRealizedPnl(2_500_000)).toBe(5);
@@ -65,7 +65,7 @@ describe('floor classification and trader archetypes', () => {
   });
 });
 
-describe('Solana address and wire boundary parsing', () => {
+describe('Solana address and floor parsing', () => {
   test('accepts valid base58 Solana addresses and rejects malformed strings', () => {
     const valid = parseSolanaAddress('  EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm  ');
     expect(valid as string | null).toBe('EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm');
@@ -81,37 +81,6 @@ describe('Solana address and wire boundary parsing', () => {
     expect(parseFloorId(6)).toBeNull();
     expect(parseFloorId('penthouse')).toBeNull();
   });
-
-  test('accepts hop action and rejects removed chat and nod messages', () => {
-    expect(
-      clientWsMessageSchema.safeParse({
-        type: 'join',
-        wallet: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
-        viewingFloor: 3,
-      }).success,
-    ).toBe(true);
-
-    expect(
-      clientWsMessageSchema.safeParse({
-        type: 'action',
-        action: 'hop',
-      }).success,
-    ).toBe(true);
-
-    expect(
-      clientWsMessageSchema.safeParse({
-        type: 'action',
-        action: 'nod',
-      }).success,
-    ).toBe(false);
-
-    expect(
-      clientWsMessageSchema.safeParse({
-        type: 'chat',
-        text: 'hello',
-      }).success,
-    ).toBe(false);
-  });
 });
 
 describe('critter mapping and formatting', () => {
@@ -123,6 +92,9 @@ describe('critter mapping and formatting', () => {
 
     const red = critterStyleForWallet('EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm', -1_200, 1);
     expect(red.mood).toBe('worried');
+
+    const small = critterStyleForWallet('EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm', 120, 1);
+    expect(small.mood).toBe('sleepy');
   });
 
   test('formats signed USD, token prices, ROI, and sanitized handles', () => {
