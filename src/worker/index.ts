@@ -9,16 +9,34 @@ export interface AssetsFetcher {
   fetch(request: Request): Promise<Response>;
 }
 
-export interface KVNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { readonly expirationTtl?: number }): Promise<void>;
+export interface SqlCursorLike {
+  toArray(): Record<string, unknown>[];
+}
+
+export interface SqlStorageLike {
+  exec(query: string, ...bindings: unknown[]): SqlCursorLike;
+}
+
+export interface DurableObjectStateLike {
+  readonly storage: {
+    readonly sql: SqlStorageLike;
+  };
+}
+
+export interface DurableObjectStubLike {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): DurableObjectStubLike;
 }
 
 export interface WorkerEnv {
   readonly COINGECKO_API_KEY?: string;
   readonly MAX_CREDITS_PER_PROCESS?: string;
   readonly ASSETS?: AssetsFetcher;
-  readonly BLEP_KV?: KVNamespaceLike;
+  readonly BLEP_CACHE?: DurableObjectNamespaceLike;
 }
 
 export interface WorkerExecutionContext {
@@ -30,16 +48,12 @@ export interface ScheduledControllerLike {
   readonly scheduledTime: number;
 }
 
-interface EdgeCache {
-  match(request: Request): Promise<Response | undefined>;
-  put(request: Request, response: Response): Promise<void>;
-}
-
 const DEFAULT_MAX_CREDITS = 5_000;
 const EDGE_CACHE_SECONDS = 3_600;
-const FLOORS_KV_KEY = 'floors:latest';
-const FLOORS_KV_TTL_SECONDS = 86_400;
-const LOOKUP_KV_TTL_SECONDS = 3_600;
+const FLOORS_CACHE_KEY = 'floors:latest';
+const FLOORS_TTL_SECONDS = 86_400;
+const LOOKUP_TTL_SECONDS = 3_600;
+const GLOBAL_DO_NAME = 'global';
 
 function parseEnvInt(raw: string | undefined, fallback: number): number {
   if (!raw) {
@@ -81,9 +95,103 @@ function rawJsonResponse(jsonText: string, cacheSeconds = EDGE_CACHE_SECONDS): R
   });
 }
 
-function getDefaultEdgeCache(): EdgeCache | null {
-  const scope = globalThis as { readonly caches?: { readonly default?: EdgeCache } };
-  return scope.caches?.default ?? null;
+export class BlepCache {
+  private readonly sql: SqlStorageLike;
+  private initialized = false;
+
+  constructor(state: DurableObjectStateLike) {
+    this.sql = state.storage.sql;
+  }
+
+  private ensureTable(): void {
+    if (this.initialized) {
+      return;
+    }
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER NOT NULL)',
+    );
+    this.initialized = true;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.ensureTable();
+    const url = new URL(request.url);
+    const key = url.searchParams.get('key');
+    if (!key) {
+      return new Response('Missing key', { status: 400 });
+    }
+
+    const now = Date.now();
+    if (request.method === 'GET') {
+      const rows = this.sql
+        .exec('SELECT value, expires_at FROM cache WHERE key = ?1', key)
+        .toArray();
+      const row = rows[0];
+      if (!row || typeof row.value !== 'string' || typeof row.expires_at !== 'number') {
+        return new Response(null, { status: 404 });
+      }
+      if (row.expires_at <= now) {
+        this.sql.exec('DELETE FROM cache WHERE key = ?1', key);
+        return new Response(null, { status: 404 });
+      }
+      return new Response(row.value, {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    }
+
+    if (request.method === 'PUT') {
+      const ttlSeconds = parseEnvInt(url.searchParams.get('ttl') ?? undefined, LOOKUP_TTL_SECONDS);
+      const value = await request.text();
+      const expiresAt = now + ttlSeconds * 1000;
+      this.sql.exec(
+        'INSERT OR REPLACE INTO cache (key, value, expires_at) VALUES (?1, ?2, ?3)',
+        key,
+        value,
+        expiresAt,
+      );
+      return new Response('ok', { status: 200 });
+    }
+
+    return new Response('Method not allowed', { status: 405 });
+  }
+}
+
+async function readGlobalCache(env: WorkerEnv, key: string): Promise<string | null> {
+  if (!env.BLEP_CACHE) {
+    return null;
+  }
+  try {
+    const stub = env.BLEP_CACHE.get(env.BLEP_CACHE.idFromName(GLOBAL_DO_NAME));
+    const res = await stub.fetch(`https://blep-cache.internal/kv?key=${encodeURIComponent(key)}`);
+    if (!res.ok) {
+      return null;
+    }
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+
+async function writeGlobalCache(
+  env: WorkerEnv,
+  key: string,
+  value: string,
+  ttlSeconds: number,
+): Promise<void> {
+  if (!env.BLEP_CACHE) {
+    return;
+  }
+  try {
+    const stub = env.BLEP_CACHE.get(env.BLEP_CACHE.idFromName(GLOBAL_DO_NAME));
+    await stub.fetch(
+      `https://blep-cache.internal/kv?key=${encodeURIComponent(key)}&ttl=${ttlSeconds}`,
+      {
+        method: 'PUT',
+        body: value,
+      },
+    );
+  } catch {}
 }
 
 let cachedServiceKey: string | null = null;
@@ -117,18 +225,14 @@ export async function handleWorkerScheduled(
 ): Promise<void> {
   const service = resolveService(env, options?.fetchFn);
   const snapshot = await service.refreshSeed();
-  if (env.BLEP_KV) {
-    await env.BLEP_KV.put(FLOORS_KV_KEY, JSON.stringify(snapshot), {
-      expirationTtl: FLOORS_KV_TTL_SECONDS,
-    });
-  }
+  await writeGlobalCache(env, FLOORS_CACHE_KEY, JSON.stringify(snapshot), FLOORS_TTL_SECONDS);
 }
 
 export async function handleWorkerRequest(
   request: Request,
   env: WorkerEnv,
   ctx?: WorkerExecutionContext,
-  options?: { readonly fetchFn?: FetchLike; readonly edgeCache?: EdgeCache | null },
+  options?: { readonly fetchFn?: FetchLike },
 ): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -151,7 +255,7 @@ export async function handleWorkerRequest(
     return jsonResponse({
       ok: true,
       mode: stats.mode,
-      kvBound: Boolean(env.BLEP_KV),
+      cacheBound: Boolean(env.BLEP_CACHE),
       creditsSpent: stats.creditsSpent,
       cachedProfiles: stats.cachedProfiles,
       cachedDetails: stats.cachedDetails,
@@ -168,56 +272,26 @@ export async function handleWorkerRequest(
   };
 
   if (pathname === '/api/floors') {
-    if (env.BLEP_KV) {
-      const stored = await env.BLEP_KV.get(FLOORS_KV_KEY);
-      if (stored) {
-        return rawJsonResponse(stored, EDGE_CACHE_SECONDS);
-      }
-      const snapshot = await service.getFloorsSnapshot();
-      const serialized = JSON.stringify(snapshot);
-      runInBackground(
-        env.BLEP_KV.put(FLOORS_KV_KEY, serialized, { expirationTtl: FLOORS_KV_TTL_SECONDS }),
-      );
-      return rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
+    const stored = await readGlobalCache(env, FLOORS_CACHE_KEY);
+    if (stored) {
+      return rawJsonResponse(stored, EDGE_CACHE_SECONDS);
     }
-
     const snapshot = await service.getFloorsSnapshot();
-    return jsonResponse(snapshot, 200, EDGE_CACHE_SECONDS);
+    const serialized = JSON.stringify(snapshot);
+    runInBackground(writeGlobalCache(env, FLOORS_CACHE_KEY, serialized, FLOORS_TTL_SECONDS));
+    return rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
   }
 
-  const edgeCache = options?.edgeCache !== undefined ? options.edgeCache : getDefaultEdgeCache();
-  const cacheKeyRequest = new Request(`${url.origin}${pathname}`, { method: 'GET' });
-  if (edgeCache) {
-    const hit = await edgeCache.match(cacheKeyRequest);
-    if (hit) {
-      return hit;
-    }
+  const lookupKey = `lookup:${pathname}`;
+  const cachedLookup = await readGlobalCache(env, lookupKey);
+  if (cachedLookup) {
+    return rawJsonResponse(cachedLookup, EDGE_CACHE_SECONDS);
   }
 
-  const kvKey = `lookup:${pathname}`;
-  if (env.BLEP_KV) {
-    const kvHit = await env.BLEP_KV.get(kvKey);
-    if (kvHit) {
-      const response = rawJsonResponse(kvHit, EDGE_CACHE_SECONDS);
-      if (edgeCache) {
-        runInBackground(edgeCache.put(cacheKeyRequest, response.clone()));
-      }
-      return response;
-    }
-  }
-
-  const storeCaches = (payload: unknown): Response => {
+  const storeLookup = (payload: unknown): Response => {
     const serialized = JSON.stringify(payload);
-    const response = rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
-    if (env.BLEP_KV) {
-      runInBackground(
-        env.BLEP_KV.put(kvKey, serialized, { expirationTtl: LOOKUP_KV_TTL_SECONDS }),
-      );
-    }
-    if (edgeCache) {
-      runInBackground(edgeCache.put(cacheKeyRequest, response.clone()));
-    }
-    return response;
+    runInBackground(writeGlobalCache(env, lookupKey, serialized, LOOKUP_TTL_SECONDS));
+    return rawJsonResponse(serialized, EDGE_CACHE_SECONDS);
   };
 
   const detailMatch = /^\/api\/wallet\/([^/]+)\/detail$/.exec(pathname);
@@ -228,7 +302,7 @@ export async function handleWorkerRequest(
       return jsonResponse({ error: 'Invalid Solana wallet address.' }, 400);
     }
     const detail = await service.lookupWalletDetail(wallet);
-    return storeCaches(detail);
+    return storeLookup(detail);
   }
 
   const walletMatch = /^\/api\/wallet\/([^/]+)$/.exec(pathname);
@@ -239,7 +313,7 @@ export async function handleWorkerRequest(
       return jsonResponse({ error: 'Invalid Solana wallet address.' }, 400);
     }
     const profile = await service.lookupWalletProfile(wallet);
-    return storeCaches(profile);
+    return storeLookup(profile);
   }
 
   const tokenMatch = /^\/api\/token\/([^/]+)\/traders$/.exec(pathname);
@@ -250,7 +324,7 @@ export async function handleWorkerRequest(
       return jsonResponse({ error: 'Invalid Solana token address.' }, 400);
     }
     const spotlight = await service.lookupTokenSpotlight(tokenAddress);
-    return storeCaches(spotlight);
+    return storeLookup(spotlight);
   }
 
   return jsonResponse({ error: 'Not found' }, 404);
