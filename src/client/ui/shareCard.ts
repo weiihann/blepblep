@@ -290,7 +290,11 @@ function renderCardToCanvas(
   ctx.strokeStyle = 'rgba(31, 43, 70, 0.22)';
   ctx.stroke();
 
-  roundRectPath(ctx, 28, 28, 224, 28, 999);
+  const pillText = `${floor.code} · ${floor.name.toUpperCase()} (${floor.rangeLabel})`;
+  ctx.font = '700 12px "Plus Jakarta Sans", system-ui, sans-serif';
+  const pillWidth = Math.min(390, Math.ceil(ctx.measureText(pillText).width) + 28);
+
+  roundRectPath(ctx, 28, 28, pillWidth, 28, 999);
   ctx.fillStyle = floor.accentHex;
   ctx.fill();
   ctx.lineWidth = 1.6;
@@ -298,13 +302,8 @@ function renderCardToCanvas(
   ctx.stroke();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '700 12px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.textBaseline = 'middle';
-  ctx.fillText(
-    `${floor.code} · ${floor.name.toUpperCase()}  (${floor.rangeLabel})`,
-    42,
-    42.5,
-  );
+  ctx.fillText(pillText, 42, 42.5);
 
   ctx.fillStyle = INK_MUTED;
   ctx.font = '600 11px "JetBrains Mono", monospace';
