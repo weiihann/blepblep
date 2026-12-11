@@ -1,23 +1,18 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  MAX_CHAT_LENGTH,
   critterStyleForWallet,
   floorForRealizedPnl,
   parseSolanaAddress,
   shortAddress,
   type FloorId,
+  type FloorsResponse,
   type ServerWsMessage,
   type SolanaAddress,
   type WalletProfile,
 } from '../src/shared/domain.ts';
 import type { FetchLike } from '../src/server/coingecko.ts';
 import { createApp } from '../src/server/index.ts';
-import {
-  ACTION_RATE_LIMIT_MS,
-  CHAT_RATE_LIMIT_MS,
-  MAX_CHAT_HISTORY,
-  RoomManager,
-} from '../src/server/rooms.ts';
+import { ACTION_RATE_LIMIT_MS, RoomManager } from '../src/server/rooms.ts';
 
 function makeWallet(raw: string): SolanaAddress {
   const parsed = parseSolanaAddress(raw);
@@ -38,11 +33,20 @@ function makeProfile(rawWallet: string, realizedPnlUsd: number): WalletProfile {
     realizedPnlUsd,
     unrealizedPnlUsd: 0,
     totalTokensTraded: 2,
+    winRatePct: 100,
+    totalBuys: 4,
+    totalSells: 4,
+    archetype: 'Diamond Hands',
     topToken: {
       address: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
       symbol: 'WIF',
       name: 'dogwifhat',
       realizedPnlUsd,
+      unrealizedPnlUsd: null,
+      totalBuyUsd: 2_000,
+      totalSellUsd: Math.max(0, 2_000 + realizedPnlUsd),
+      avgBuyPriceUsd: 1.0,
+      avgSellPriceUsd: 2.0,
       buys: 4,
       sells: 4,
     },
@@ -62,8 +66,8 @@ const WALLET_F3 = 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH';
 const WALLET_F2 = 'vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg';
 const WALLET_F5 = 'u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w';
 
-describe('RoomManager floor presence, gating, rate limits, and chat ring buffer', () => {
-  test('join sets spectator state from earned vs viewing floor and updates online counts', () => {
+describe('RoomManager floor presence, movement, and hop rate limits', () => {
+  test('join places player on viewing floor, returns room_state without chat, and updates online counts', () => {
     const rooms = new RoomManager();
     const f3Profile = makeProfile(WALLET_F3, 4_500);
 
@@ -73,8 +77,9 @@ describe('RoomManager floor presence, gating, rate limits, and chat ring buffer'
       expect(joined.self.floorId).toBe(5);
       expect(joined.self.players.length).toBe(1);
       expect(joined.self.players[0]?.handle).toBe('TrenchCat');
-      expect(joined.self.players[0]?.isSpectator).toBe(true);
+      expect(joined.self.players[0]?.earnedFloor).toBe(3);
       expect(joined.self.onlineCounts).toEqual({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 1 });
+      expect('recentChat' in joined.self).toBe(false);
     }
     expect(joined.broadcasts.length).toBe(1);
     expect(joined.broadcasts[0]?.floorId).toBe(5);
@@ -82,18 +87,17 @@ describe('RoomManager floor presence, gating, rate limits, and chat ring buffer'
     expect(rooms.getOnlineCounts()).toEqual({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 1 });
   });
 
-  test('switchFloor emits player_left on old floor, player_joined on new floor, and updates spectator status', () => {
+  test('switchFloor emits player_left on old floor, player_joined on new floor, and room_state to self', () => {
     const rooms = new RoomManager();
     const f3Profile = makeProfile(WALLET_F3, 4_500);
 
     rooms.join('sess-1', f3Profile, 'Trader', 5);
-    expect(rooms.getPlayer('sess-1')?.isSpectator).toBe(true);
 
     const switched = rooms.switchFloor('sess-1', 3);
     expect(switched.self?.type).toBe('room_state');
     if (switched.self?.type === 'room_state') {
       expect(switched.self.floorId).toBe(3);
-      expect(switched.self.players[0]?.isSpectator).toBe(false);
+      expect(switched.self.players[0]?.viewingFloor).toBe(3);
     }
     expect(switched.broadcasts.map((b) => ({ floor: b.floorId, type: b.message.type }))).toEqual([
       { floor: 5, type: 'player_left' },
@@ -102,34 +106,7 @@ describe('RoomManager floor presence, gating, rate limits, and chat ring buffer'
     expect(rooms.getOnlineCounts()).toEqual({ 1: 0, 2: 0, 3: 1, 4: 0, 5: 0 });
   });
 
-  test('enforces chat gating: allowed on earnedFloor and below, CHAT_LOCKED above', () => {
-    let now = 10_000;
-    const rooms = new RoomManager({ nowFn: () => now });
-    const f3Profile = makeProfile(WALLET_F3, 4_500);
-
-    rooms.join('sess-1', f3Profile, 'Trader', 4);
-    const blocked = rooms.chat('sess-1', 'gm sky deck');
-    expect(blocked.self?.type).toBe('error');
-    if (blocked.self?.type === 'error') {
-      expect(blocked.self.code).toBe('CHAT_LOCKED');
-    }
-    expect(blocked.broadcasts.length).toBe(0);
-
-    rooms.switchFloor('sess-1', 3);
-    const okF3 = rooms.chat('sess-1', 'gm trading floor');
-    expect(okF3.self).toBeUndefined();
-    expect(okF3.broadcasts.length).toBe(1);
-    expect(okF3.broadcasts[0]?.message.type).toBe('chat');
-    expect(rooms.getPlayer('sess-1')?.lastChat).toBe('gm trading floor');
-
-    now += CHAT_RATE_LIMIT_MS;
-    rooms.switchFloor('sess-1', 1);
-    const okF1 = rooms.chat('sess-1', 'bringing tea to basement');
-    expect(okF1.broadcasts.length).toBe(1);
-    expect(okF1.broadcasts[0]?.floorId).toBe(1);
-  });
-
-  test('enforces move clamping, action rate limiting, chat rate limiting, sanitization, and 30-message ring buffer', () => {
+  test('enforces move clamping to [0.05, 0.95] and 150ms hop rate limiting', () => {
     let now = 50_000;
     const rooms = new RoomManager({ nowFn: () => now });
     const f5Profile = makeProfile(WALLET_F5, 250_000);
@@ -157,39 +134,21 @@ describe('RoomManager floor presence, gating, rate limits, and chat ring buffer'
       sessionId: 'sess-1',
       action: 'hop',
     });
+
     now += ACTION_RATE_LIMIT_MS - 10;
-    const hopLimited = rooms.action('sess-1', 'nod');
+    const hopLimited = rooms.action('sess-1', 'hop');
     expect(hopLimited.self?.type).toBe('error');
     if (hopLimited.self?.type === 'error') {
       expect(hopLimited.self.code).toBe('RATE_LIMITED');
     }
+
     now += 10;
-    const hop2 = rooms.action('sess-1', 'nod');
-    expect(hop2.broadcasts[0]?.message.type).toBe('player_action');
-
-    const longText = `  ${'a'.repeat(MAX_CHAT_LENGTH + 30)}\n\t  `;
-    const firstChat = rooms.chat('sess-1', longText);
-    expect(firstChat.broadcasts[0]?.message.type).toBe('chat');
-    if (firstChat.broadcasts[0]?.message.type === 'chat') {
-      expect(firstChat.broadcasts[0].message.message.text.length).toBe(MAX_CHAT_LENGTH);
-    }
-
-    now += CHAT_RATE_LIMIT_MS - 1;
-    const rateLimited = rooms.chat('sess-1', 'too fast');
-    expect(rateLimited.self?.type).toBe('error');
-    if (rateLimited.self?.type === 'error') {
-      expect(rateLimited.self.code).toBe('RATE_LIMITED');
-    }
-
-    for (let i = 1; i <= 35; i += 1) {
-      now += CHAT_RATE_LIMIT_MS;
-      const res = rooms.chat('sess-1', `msg-${i}`);
-      expect(res.broadcasts.length).toBe(1);
-    }
-    const history = rooms.getRecentChat(5);
-    expect(history.length).toBe(MAX_CHAT_HISTORY);
-    expect(history[0]?.text).toBe('msg-6');
-    expect(history[history.length - 1]?.text).toBe('msg-35');
+    const hop2 = rooms.action('sess-1', 'hop');
+    expect(hop2.broadcasts[0]?.message).toEqual({
+      type: 'player_action',
+      sessionId: 'sess-1',
+      action: 'hop',
+    });
   });
 
   test('leave removes session and broadcasts player_left', () => {
@@ -242,7 +201,7 @@ function createWsReader(ws: WebSocket) {
 }
 
 describe('HTTP API and WebSocket server integration', () => {
-  test('verifies wallet floor server-side on join, enforces chat lock over WS, and serves API endpoints', async () => {
+  test('supports join, switch_floor, move, and hop while rejecting chat and nod over WS', async () => {
     const mockFetch: FetchLike = async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes(`/wallets/${WALLET_F2}/pnl`)) {
@@ -279,6 +238,11 @@ describe('HTTP API and WebSocket server integration', () => {
       expect(health.ok).toBe(true);
       expect(health.mode).toBe('live');
 
+      const floorsRes = await fetch(`${baseUrl}/api/floors`);
+      expect(floorsRes.status).toBe(200);
+      const floors = (await floorsRes.json()) as FloorsResponse;
+      expect(floors.floorStats[1].totalTraders).toBe(5);
+
       const badWalletRes = await fetch(`${baseUrl}/api/wallet/not-a-solana-address`);
       expect(badWalletRes.status).toBe(400);
 
@@ -302,14 +266,20 @@ describe('HTTP API and WebSocket server integration', () => {
       expect(state1.type).toBe('room_state');
       if (state1.type === 'room_state') {
         expect(state1.players[0]?.earnedFloor).toBe(2);
-        expect(state1.players[0]?.isSpectator).toBe(true);
       }
 
-      ws1.send(JSON.stringify({ type: 'chat', text: 'can I talk here?' }));
-      const locked = await r1.nextMessage();
-      expect(locked.type).toBe('error');
-      if (locked.type === 'error') {
-        expect(locked.code).toBe('CHAT_LOCKED');
+      ws1.send(JSON.stringify({ type: 'chat', text: 'removed chat' }));
+      const chatRejected = await r1.nextMessage();
+      expect(chatRejected.type).toBe('error');
+      if (chatRejected.type === 'error') {
+        expect(chatRejected.code).toBe('INVALID_MESSAGE');
+      }
+
+      ws1.send(JSON.stringify({ type: 'action', action: 'nod' }));
+      const nodRejected = await r1.nextMessage();
+      expect(nodRejected.type).toBe('error');
+      if (nodRejected.type === 'error') {
+        expect(nodRejected.code).toBe('INVALID_MESSAGE');
       }
 
       ws2.send(JSON.stringify({ type: 'join', wallet: WALLET_F2, handle: 'LobbyHost', viewingFloor: 2 }));
@@ -321,12 +291,21 @@ describe('HTTP API and WebSocket server integration', () => {
       const ws2SawJoin = await r2.nextMessage();
       expect(ws2SawJoin.type).toBe('player_joined');
 
-      ws1.send(JSON.stringify({ type: 'chat', text: 'hello lobby!' }));
-      const [c1, c2] = await Promise.all([r1.nextMessage(), r2.nextMessage()]);
-      expect(c1.type).toBe('chat');
-      expect(c2.type).toBe('chat');
-      if (c2.type === 'chat') {
-        expect(c2.message.text).toBe('hello lobby!');
+      ws1.send(JSON.stringify({ type: 'move', x: 0.42, facing: -1 }));
+      const [m1, m2] = await Promise.all([r1.nextMessage(), r2.nextMessage()]);
+      expect(m1.type).toBe('player_moved');
+      expect(m2.type).toBe('player_moved');
+      if (m2.type === 'player_moved') {
+        expect(m2.x).toBe(0.42);
+        expect(m2.facing).toBe(-1);
+      }
+
+      ws1.send(JSON.stringify({ type: 'action', action: 'hop' }));
+      const [h1, h2] = await Promise.all([r1.nextMessage(), r2.nextMessage()]);
+      expect(h1.type).toBe('player_action');
+      expect(h2.type).toBe('player_action');
+      if (h2.type === 'player_action') {
+        expect(h2.action).toBe('hop');
       }
 
       ws1.close();

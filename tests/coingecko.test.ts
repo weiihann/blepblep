@@ -25,6 +25,15 @@ function jsonResp(body: unknown, status = 200): Response {
   });
 }
 
+function makeSyntheticSolanaAddress(index: number): SolanaAddress {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const suffix =
+    alphabet[Math.floor(index / (alphabet.length * alphabet.length)) % alphabet.length]! +
+    alphabet[Math.floor(index / alphabet.length) % alphabet.length]! +
+    alphabet[index % alphabet.length]!;
+  return addr(`9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9Pu${suffix}`);
+}
+
 const WIF_MINT = 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm';
 const BONK_MINT = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
 const LEGACY_404_MINT = '4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R';
@@ -33,7 +42,7 @@ const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 
 const WHALE_HUMAN = addr('u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w');
 const WHALE_BOT = addr('28RWPC6XPxSxUVjd27KiNRtcHVxKtd6cjms7eBcxiqdV');
-const SKYDECK_HUMAN = addr('9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin');
+const SKYDECK_SNIPER = addr('9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin');
 const TRADING_HUMAN = addr('HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH');
 const LOBBY_WALLET = addr('vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg');
 const ZERO_TRADE_WALLET = addr('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
@@ -123,7 +132,7 @@ function makeTrendingPayload() {
 }
 
 describe('CoinGecko service seed job', () => {
-  test('filters out wSOL and stablecoins, skips 404 tokens, tags bots, and pads empty floors', async () => {
+  test('filters out wSOL and stablecoins, skips 404 tokens, parses rich trader metrics, and computes floorStats', async () => {
     const requestedUrls: string[] = [];
     const seenHeaders: string[] = [];
     let now = 1_750_000_000_000;
@@ -153,6 +162,11 @@ describe('CoinGecko service seed job', () => {
                   label: 'Wallet 1',
                   realized_pnl_usd: '925000.42',
                   unrealized_pnl_usd: null,
+                  total_buy_usd: '4100000.00',
+                  total_sell_usd: '5025000.42',
+                  average_buy_price_usd: '1.25',
+                  average_sell_price_usd: '1.53',
+                  token_balance: '0',
                   total_buy_count: 850,
                   total_sell_count: 420,
                   explorer_url: `https://solscan.io/account/${WHALE_BOT}`,
@@ -163,19 +177,29 @@ describe('CoinGecko service seed job', () => {
                   label: null,
                   realized_pnl_usd: '285400.12',
                   unrealized_pnl_usd: '19200.50',
+                  total_buy_usd: '190000.00',
+                  total_sell_usd: '475400.12',
+                  average_buy_price_usd: '0.84',
+                  average_sell_price_usd: '2.10',
+                  token_balance: '9142.5',
                   total_buy_count: 14,
                   total_sell_count: 9,
                   explorer_url: `https://solscan.io/account/${WHALE_HUMAN}`,
                 },
                 {
                   rank: 3,
-                  address: SKYDECK_HUMAN,
+                  address: SKYDECK_SNIPER,
                   label: 'SkyPilot',
                   realized_pnl_usd: '42500.00',
                   unrealized_pnl_usd: null,
-                  total_buy_count: 25,
-                  total_sell_count: 22,
-                  explorer_url: `https://solscan.io/account/${SKYDECK_HUMAN}`,
+                  total_buy_usd: '10000.00',
+                  total_sell_usd: '52500.00',
+                  average_buy_price_usd: '0.42',
+                  average_sell_price_usd: '2.205',
+                  token_balance: null,
+                  total_buy_count: 4,
+                  total_sell_count: 5,
+                  explorer_url: `https://solscan.io/account/${SKYDECK_SNIPER}`,
                 },
               ],
             },
@@ -195,8 +219,13 @@ describe('CoinGecko service seed job', () => {
                   label: null,
                   realized_pnl_usd: '6450.85',
                   unrealized_pnl_usd: '-120.5',
-                  total_buy_count: 18,
-                  total_sell_count: 14,
+                  total_buy_usd: '12901.70',
+                  total_sell_usd: '19352.55',
+                  average_buy_price_usd: '0.000021',
+                  average_sell_price_usd: '0.0000315',
+                  token_balance: '1500000',
+                  total_buy_count: 25,
+                  total_sell_count: 20,
                 },
               ],
             },
@@ -226,24 +255,59 @@ describe('CoinGecko service seed job', () => {
     const floor5 = snapshot.npcsByFloor[5];
     expect(floor5[0]?.wallet).toBe(WHALE_HUMAN);
     expect(floor5[0]?.isAutomated).toBe(false);
+    expect(floor5[0]?.totalBuyUsd).toBe(190_000);
+    expect(floor5[0]?.totalSellUsd).toBe(475_400.12);
+    expect(floor5[0]?.avgBuyPriceUsd).toBe(0.84);
+    expect(floor5[0]?.avgSellPriceUsd).toBe(2.1);
+    expect(floor5[0]?.tokenBalance).toBe(9142.5);
+    expect(floor5[0]?.roiPct).toBeCloseTo((285_400.12 / 190_000) * 100, 5);
+    expect(floor5[0]?.archetype).toBe('Whale');
+
     expect(floor5[1]?.wallet).toBe(WHALE_BOT);
     expect(floor5[1]?.isAutomated).toBe(true);
     expect(floor5[1]?.unrealizedPnlUsd).toBeNull();
+    expect(floor5[1]?.archetype).toBe('Auto Bot');
+
+    const floor4First = snapshot.npcsByFloor[4][0];
+    expect(floor4First?.wallet).toBe(SKYDECK_SNIPER);
+    expect(floor4First?.roiPct).toBe(425);
+    expect(floor4First?.archetype).toBe('Sniper');
+    expect(floor4First?.avgBuyPriceUsd).toBe(0.42);
+    expect(floor4First?.avgSellPriceUsd).toBe(2.205);
+
+    const floor3First = snapshot.npcsByFloor[3][0];
+    expect(floor3First?.wallet).toBe(TRADING_HUMAN);
+    expect(floor3First?.roiPct).toBeCloseTo(50, 5);
+    expect(floor3First?.archetype).toBe('Active Flipper');
 
     for (const floorId of FLOOR_IDS) {
-      expect(snapshot.npcsByFloor[floorId].length).toBeGreaterThanOrEqual(4);
+      expect(snapshot.npcsByFloor[floorId].length).toBe(5);
       for (const npc of snapshot.npcsByFloor[floorId]) {
         expect(parseSolanaAddress(npc.wallet)).not.toBeNull();
       }
     }
     expect(snapshot.npcsByFloor[1].every((npc) => npc.source === 'sample')).toBe(true);
 
+    expect(snapshot.floorStats[5].totalTraders).toBe(5);
+    expect(snapshot.floorStats[5].liveTraders).toBe(2);
+    expect(snapshot.floorStats[5].humanTraders).toBe(4);
+    expect(snapshot.floorStats[5].botTraders).toBe(1);
+    expect(snapshot.floorStats[5].topTokenSymbol).toBe('WIF');
+    expect(snapshot.floorStats[5].combinedRealizedPnlUsd).toBeCloseTo(
+      snapshot.npcsByFloor[5].reduce((sum, npc) => sum + npc.realizedPnlUsd, 0),
+      5,
+    );
+
+    expect(snapshot.floorStats[1].totalTraders).toBe(5);
+    expect(snapshot.floorStats[1].liveTraders).toBe(0);
+    expect(snapshot.floorStats[1].topTokenSymbol).toBe(snapshot.npcsByFloor[1][0]?.tokenSymbol ?? null);
+
     const f5Preset = snapshot.presets.find((p) => p.floorHint === 5);
     const f4Preset = snapshot.presets.find((p) => p.floorHint === 4);
     const f3Preset = snapshot.presets.find((p) => p.floorHint === 3);
     const f1Preset = snapshot.presets.find((p) => p.floorHint === 1);
     expect(f5Preset?.wallet).toBe(WHALE_HUMAN);
-    expect(f4Preset?.wallet).toBe(SKYDECK_HUMAN);
+    expect(f4Preset?.wallet).toBe(SKYDECK_SNIPER);
     expect(f3Preset?.wallet).toBe(TRADING_HUMAN);
     expect(f1Preset).toBeDefined();
 
@@ -255,10 +319,94 @@ describe('CoinGecko service seed job', () => {
     await service.getFloorsSnapshot();
     expect(requestedUrls.length).toBe(8);
   });
+
+  test('queries up to 18 trending tokens and retains up to 30 live deduplicated traders per floor', async () => {
+    const requestedUrls: string[] = [];
+    const tokenMints = Array.from({ length: 20 }, (_, i) => makeSyntheticSolanaAddress(i + 1));
+
+    const trendingPayload = {
+      data: tokenMints.map((mint, i) => ({
+        id: `solana_pool_${i}`,
+        type: 'pool',
+        attributes: {
+          name: `TOK${i} / SOL`,
+          price_change_percentage: { h24: String(5 + i) },
+          volume_usd: { h24: String(1_000_000 * (i + 1)) },
+        },
+        relationships: { base_token: { data: { id: `solana_${mint}` } } },
+      })),
+      included: tokenMints.map((mint, i) => ({
+        id: `solana_${mint}`,
+        type: 'token',
+        attributes: { address: mint, symbol: `TOK${i}`, name: `Token ${i}` },
+      })),
+    };
+
+    const floor3Wallets = Array.from({ length: 35 }, (_, i) => makeSyntheticSolanaAddress(100 + i));
+
+    const mockFetch: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+
+      if (url.includes('/trending_pools')) {
+        return jsonResp(trendingPayload);
+      }
+
+      if (url.includes(`/tokens/${tokenMints[0]}/top_traders`)) {
+        return jsonResp({
+          data: {
+            attributes: {
+              traders: floor3Wallets.map((wallet, idx) => ({
+                address: wallet,
+                label: null,
+                realized_pnl_usd: String(9_500 - idx * 100),
+                unrealized_pnl_usd: '150',
+                total_buy_usd: '5000',
+                total_sell_usd: String(14_500 - idx * 100),
+                average_buy_price_usd: '0.10',
+                average_sell_price_usd: '0.25',
+                token_balance: '1000',
+                total_buy_count: idx < 3 ? 900 : 12,
+                total_sell_count: idx < 3 ? 400 : 10,
+              })),
+            },
+          },
+        });
+      }
+
+      return jsonResp({ data: { attributes: { traders: [] } } });
+    };
+
+    const service = createCoinGeckoService({
+      apiKey: 'cg-test-key',
+      fetchFn: mockFetch,
+    });
+
+    const snapshot = await service.getFloorsSnapshot();
+
+    expect(snapshot.trendingPools.length).toBe(18);
+    expect(requestedUrls.length).toBe(19);
+
+    const floor3 = snapshot.npcsByFloor[3];
+    expect(floor3.length).toBe(30);
+    expect(floor3.every((npc) => !npc.isSample)).toBe(true);
+    expect(floor3.every((npc) => !npc.isAutomated)).toBe(true);
+    expect(floor3[0]?.realizedPnlUsd).toBe(9_200);
+    expect(floor3[29]?.realizedPnlUsd).toBe(6_300);
+
+    expect(snapshot.floorStats[3]).toEqual({
+      totalTraders: 30,
+      liveTraders: 30,
+      humanTraders: 30,
+      botTraders: 0,
+      combinedRealizedPnlUsd: floor3.reduce((sum, npc) => sum + npc.realizedPnlUsd, 0),
+      topTokenSymbol: 'TOK0',
+    });
+  });
 });
 
 describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () => {
-  test('parses wallet PnL, balances, and trades, caches for 60 minutes, and handles 0-trade wallets', async () => {
+  test('parses wallet PnL token_stats metrics, winRatePct, archetype, balances, and trades', async () => {
     const requestedUrls: string[] = [];
     let now = 1_750_000_000_000;
 
@@ -284,6 +432,10 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
                   symbol: 'BONK',
                   realized_pnl_usd: '-3200.50',
                   unrealized_pnl_usd: null,
+                  total_buy_usd: '12000.00',
+                  total_sell_usd: '8799.50',
+                  average_buy_price_usd: '0.000032',
+                  average_sell_price_usd: '0.000023',
                   total_buy_count: 5,
                   total_sell_count: 5,
                 },
@@ -294,6 +446,10 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
                   symbol: 'WIF',
                   realized_pnl_usd: '150701.25',
                   unrealized_pnl_usd: '12000.00',
+                  total_buy_usd: '80000.00',
+                  total_sell_usd: '230701.25',
+                  average_buy_price_usd: '0.62',
+                  average_sell_price_usd: '1.78',
                   total_buy_count: 10,
                   total_sell_count: 8,
                 },
@@ -303,9 +459,52 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
                   name: 'Raydium',
                   symbol: 'RAY',
                   realized_pnl_usd: '-5000.00',
-                  unrealized_pnl_usd: null,
+                  unrealized_pnl_usd: '-250.00',
+                  total_buy_usd: '15000.00',
+                  total_sell_usd: '10000.00',
+                  average_buy_price_usd: '4.50',
+                  average_sell_price_usd: '3.00',
                   total_buy_count: 2,
                   total_sell_count: 2,
+                },
+              ],
+            },
+          },
+        });
+      }
+
+      if (url.includes(`/wallets/${WHALE_BOT}/pnl`)) {
+        return jsonResp({
+          data: {
+            id: WHALE_BOT,
+            type: 'wallet_pnl',
+            attributes: {
+              wallet_address: WHALE_BOT,
+              total_realized_pnl_usd: '18500.00',
+              total_unrealized_pnl_usd: '0',
+              total_tokens: 2,
+              token_stats: [
+                {
+                  network: 'solana',
+                  address: WIF_MINT,
+                  name: 'dogwifhat',
+                  symbol: 'WIF',
+                  realized_pnl_usd: '12500.00',
+                  total_buy_usd: '100000.00',
+                  total_sell_usd: '112500.00',
+                  total_buy_count: 700,
+                  total_sell_count: 650,
+                },
+                {
+                  network: 'solana',
+                  address: BONK_MINT,
+                  name: 'Bonk',
+                  symbol: 'BONK',
+                  realized_pnl_usd: '6000.00',
+                  total_buy_usd: '40000.00',
+                  total_sell_usd: '46000.00',
+                  total_buy_count: 700,
+                  total_sell_count: 600,
                 },
               ],
             },
@@ -406,13 +605,29 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
     expect(profile.earnedFloor).toBe(5);
     expect(profile.realizedPnlUsd).toBe(142_500.75);
     expect(profile.unrealizedPnlUsd).toBe(0);
+    expect(profile.totalBuys).toBe(17);
+    expect(profile.totalSells).toBe(15);
+    expect(profile.winRatePct).toBeCloseTo(100 / 3, 5);
+    expect(profile.archetype).toBe('Whale');
     expect(profile.topToken?.symbol).toBe('WIF');
+    expect(profile.topToken?.unrealizedPnlUsd).toBe(12_000);
+    expect(profile.topToken?.totalBuyUsd).toBe(80_000);
+    expect(profile.topToken?.totalSellUsd).toBe(230_701.25);
+    expect(profile.topToken?.avgBuyPriceUsd).toBe(0.62);
+    expect(profile.topToken?.avgSellPriceUsd).toBe(1.78);
     expect(profile.worstToken?.symbol).toBe('RAY');
+    expect(profile.worstToken?.unrealizedPnlUsd).toBe(-250);
     expect(profile.source).toBe('live-coingecko');
     expect(requestedUrls.length).toBe(1);
 
+    const botProfile = await service.lookupWalletProfile(WHALE_BOT);
+    expect(botProfile.totalBuys).toBe(1400);
+    expect(botProfile.totalSells).toBe(1250);
+    expect(botProfile.winRatePct).toBe(100);
+    expect(botProfile.archetype).toBe('Auto Bot');
+
     const detail = await service.lookupWalletDetail(WHALE_HUMAN);
-    expect(requestedUrls.length).toBe(3);
+    expect(requestedUrls.length).toBe(4);
     expect(detail.totalBalanceUsd).toBe(52_400.5);
     expect(detail.balances[0]?.symbol).toBe('WIF');
     expect(detail.balances[1]?.h24ChangePct).toBeNull();
@@ -423,11 +638,15 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
     now += 30 * 60 * 1000;
     await service.lookupWalletProfile(WHALE_HUMAN);
     await service.lookupWalletDetail(WHALE_HUMAN);
-    expect(requestedUrls.length).toBe(3);
+    expect(requestedUrls.length).toBe(4);
 
     const zeroProfile = await service.lookupWalletProfile(ZERO_TRADE_WALLET);
     expect(zeroProfile.realizedPnlUsd).toBe(0);
     expect(zeroProfile.earnedFloor).toBe(2);
+    expect(zeroProfile.totalBuys).toBe(0);
+    expect(zeroProfile.totalSells).toBe(0);
+    expect(zeroProfile.winRatePct).toBeNull();
+    expect(zeroProfile.archetype).toBe('Diamond Hands');
     expect(zeroProfile.topToken).toBeNull();
     expect(zeroProfile.worstToken).toBeNull();
 
@@ -497,7 +716,10 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
     expect(service.getStats().mode).toBe('sample');
 
     for (const floorId of FLOOR_IDS) {
-      expect(snapshot.npcsByFloor[floorId].length).toBeGreaterThanOrEqual(4);
+      expect(snapshot.npcsByFloor[floorId].length).toBe(5);
+      expect(snapshot.floorStats[floorId].totalTraders).toBe(5);
+      expect(snapshot.floorStats[floorId].liveTraders).toBe(0);
+      expect(snapshot.floorStats[floorId].topTokenSymbol).not.toBeNull();
       for (const npc of snapshot.npcsByFloor[floorId]) {
         expect(npc.source).toBe('sample');
         expect(npc.isSample).toBe(true);
@@ -510,6 +732,7 @@ describe('CoinGecko per-wallet profile, detail, cache, and credit safety', () =>
     expect(fetchCalls).toBe(0);
     expect(profile.source).toBe('sample');
     expect(profile.isSample).toBe(true);
+    expect(profile.winRatePct).toBe(50);
     expect(detail.profile.wallet).toBe(WHALE_HUMAN);
     expect(detail.balances).toEqual([]);
     expect(detail.recentSwaps).toEqual([]);

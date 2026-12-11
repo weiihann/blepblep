@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  canChatOnFloor,
+  classifyTraderArchetype,
   clientWsMessageSchema,
+  computeRoiPct,
   critterStyleForWallet,
   floorForRealizedPnl,
+  formatPriceUsd,
+  formatRoiPct,
   formatSignedUsd,
   parseFloorId,
   parseSolanaAddress,
@@ -11,7 +14,7 @@ import {
   shortAddress,
 } from '../src/shared/domain.ts';
 
-describe('floor classification and gating', () => {
+describe('floor classification and trader archetypes', () => {
   test('maps realized PnL across all 5 floor boundaries', () => {
     expect(floorForRealizedPnl(-50_000)).toBe(1);
     expect(floorForRealizedPnl(-0.01)).toBe(1);
@@ -26,13 +29,39 @@ describe('floor classification and gating', () => {
     expect(floorForRealizedPnl(2_500_000)).toBe(5);
   });
 
-  test('gates chat to earned floor and below while allowing spectating above', () => {
-    expect(canChatOnFloor(1, 1)).toBe(true);
-    expect(canChatOnFloor(1, 2)).toBe(false);
-    expect(canChatOnFloor(3, 1)).toBe(true);
-    expect(canChatOnFloor(3, 3)).toBe(true);
-    expect(canChatOnFloor(3, 4)).toBe(false);
-    expect(canChatOnFloor(5, 5)).toBe(true);
+  test('classifies trader archetypes and ROI accurately', () => {
+    expect(computeRoiPct(15_000, 10_000)).toBe(150);
+    expect(computeRoiPct(500, 0)).toBeNull();
+    expect(
+      classifyTraderArchetype({
+        realizedPnlUsd: 20_000,
+        buys: 600,
+        sells: 600,
+        totalBuyUsd: 50_000,
+        isAutomated: true,
+        roiPct: 40,
+      }),
+    ).toBe('Auto Bot');
+    expect(
+      classifyTraderArchetype({
+        realizedPnlUsd: 18_000,
+        buys: 3,
+        sells: 4,
+        totalBuyUsd: 8_000,
+        isAutomated: false,
+        roiPct: 225,
+      }),
+    ).toBe('Sniper');
+    expect(
+      classifyTraderArchetype({
+        realizedPnlUsd: 250_000,
+        buys: 10,
+        sells: 12,
+        totalBuyUsd: 400_000,
+        isAutomated: false,
+        roiPct: 62.5,
+      }),
+    ).toBe('Whale');
   });
 });
 
@@ -53,20 +82,35 @@ describe('Solana address and wire boundary parsing', () => {
     expect(parseFloorId('penthouse')).toBeNull();
   });
 
-  test('validates client websocket messages at boundary', () => {
-    const joinOk = clientWsMessageSchema.safeParse({
-      type: 'join',
-      wallet: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
-      viewingFloor: 3,
-    });
-    expect(joinOk.success).toBe(true);
+  test('accepts hop action and rejects removed chat and nod messages', () => {
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: 'join',
+        wallet: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
+        viewingFloor: 3,
+      }).success,
+    ).toBe(true);
 
-    const badMove = clientWsMessageSchema.safeParse({
-      type: 'move',
-      x: 1.5,
-      facing: 1,
-    });
-    expect(badMove.success).toBe(false);
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: 'action',
+        action: 'hop',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: 'action',
+        action: 'nod',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      clientWsMessageSchema.safeParse({
+        type: 'chat',
+        text: 'hello',
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -81,10 +125,14 @@ describe('critter mapping and formatting', () => {
     expect(red.mood).toBe('worried');
   });
 
-  test('formats signed USD values and sanitizes chat text', () => {
+  test('formats signed USD, token prices, ROI, and sanitized handles', () => {
     expect(formatSignedUsd(1_450_000)).toBe('+$1.45M');
     expect(formatSignedUsd(-4_250)).toBe('-$4.3K');
     expect(formatSignedUsd(0)).toBe('$0.00');
+    expect(formatPriceUsd(0.00421)).toBe('$0.004210');
+    expect(formatPriceUsd(null)).toBe('-');
+    expect(formatRoiPct(1_450)).toBe('+14.5x');
+    expect(formatRoiPct(84)).toBe('+84%');
     expect(shortAddress('EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm')).toBe('EKpQ...zcjm');
     expect(sanitizeText('  gm\n\twhales\x00!  ', 10)).toBe('gm whales!');
   });

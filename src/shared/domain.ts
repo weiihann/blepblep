@@ -26,6 +26,13 @@ export type CritterMood =
 
 export type TraderSource = 'live-coingecko' | 'sample';
 
+export type TraderArchetype =
+  | 'Auto Bot'
+  | 'Sniper'
+  | 'Whale'
+  | 'Active Flipper'
+  | 'Diamond Hands';
+
 export interface FloorSpec {
   readonly id: FloorId;
   readonly code: string;
@@ -163,8 +170,35 @@ export function floorForRealizedPnl(realizedPnlUsd: number): FloorId {
   return 5;
 }
 
-export function canChatOnFloor(earnedFloor: FloorId, viewingFloor: FloorId): boolean {
-  return viewingFloor <= earnedFloor;
+export function classifyTraderArchetype(args: {
+  readonly realizedPnlUsd: number;
+  readonly buys: number;
+  readonly sells: number;
+  readonly totalBuyUsd: number;
+  readonly isAutomated: boolean;
+  readonly roiPct: number | null;
+}): TraderArchetype {
+  if (args.isAutomated) {
+    return 'Auto Bot';
+  }
+  const totalTrades = args.buys + args.sells;
+  if (args.realizedPnlUsd >= 100_000 || args.totalBuyUsd >= 250_000) {
+    return 'Whale';
+  }
+  if (totalTrades <= 12 && (args.roiPct ?? 0) >= 120) {
+    return 'Sniper';
+  }
+  if (totalTrades >= 40) {
+    return 'Active Flipper';
+  }
+  return 'Diamond Hands';
+}
+
+export function computeRoiPct(realizedPnlUsd: number, totalBuyUsd: number): number | null {
+  if (!Number.isFinite(realizedPnlUsd) || !Number.isFinite(totalBuyUsd) || totalBuyUsd <= 0) {
+    return null;
+  }
+  return (realizedPnlUsd / totalBuyUsd) * 100;
 }
 
 export function hashAddress(address: string): number {
@@ -255,11 +289,46 @@ export function formatUsd(value: number): string {
   return `${prefix}$${abs.toFixed(2)}`;
 }
 
+export function formatPriceUsd(value: number | null): string {
+  if (value === null || !Number.isFinite(value) || value <= 0) {
+    return '-';
+  }
+  if (value >= 100) {
+    return `$${value.toFixed(2)}`;
+  }
+  if (value >= 1) {
+    return `$${value.toFixed(3)}`;
+  }
+  if (value >= 0.01) {
+    return `$${value.toFixed(4)}`;
+  }
+  if (value >= 0.0001) {
+    return `$${value.toFixed(6)}`;
+  }
+  return `$${value.toExponential(2)}`;
+}
+
+export function formatRoiPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return '-';
+  }
+  const sign = value > 0 ? '+' : '';
+  if (Math.abs(value) >= 1_000) {
+    return `${sign}${(value / 100).toFixed(1)}x`;
+  }
+  return `${sign}${value.toFixed(0)}%`;
+}
+
 export interface TokenHighlight {
   readonly address: string;
   readonly symbol: string;
   readonly name: string;
   readonly realizedPnlUsd: number;
+  readonly unrealizedPnlUsd: number | null;
+  readonly totalBuyUsd: number | null;
+  readonly totalSellUsd: number | null;
+  readonly avgBuyPriceUsd: number | null;
+  readonly avgSellPriceUsd: number | null;
   readonly buys: number;
   readonly sells: number;
 }
@@ -292,6 +361,13 @@ export interface NpcTrader {
   readonly floorId: FloorId;
   readonly realizedPnlUsd: number;
   readonly unrealizedPnlUsd: number | null;
+  readonly totalBuyUsd: number;
+  readonly totalSellUsd: number;
+  readonly avgBuyPriceUsd: number | null;
+  readonly avgSellPriceUsd: number | null;
+  readonly tokenBalance: number | null;
+  readonly roiPct: number | null;
+  readonly archetype: TraderArchetype;
   readonly buys: number;
   readonly sells: number;
   readonly isAutomated: boolean;
@@ -315,6 +391,10 @@ export interface WalletProfile {
   readonly realizedPnlUsd: number;
   readonly unrealizedPnlUsd: number;
   readonly totalTokensTraded: number;
+  readonly winRatePct: number | null;
+  readonly totalBuys: number;
+  readonly totalSells: number;
+  readonly archetype: TraderArchetype;
   readonly topToken: TokenHighlight | null;
   readonly worstToken: TokenHighlight | null;
   readonly species: CritterSpecies;
@@ -345,9 +425,19 @@ export interface TrendingPoolSummary {
   readonly volume24hUsd: number;
 }
 
+export interface FloorStats {
+  readonly totalTraders: number;
+  readonly liveTraders: number;
+  readonly humanTraders: number;
+  readonly botTraders: number;
+  readonly combinedRealizedPnlUsd: number;
+  readonly topTokenSymbol: string | null;
+}
+
 export interface FloorsResponse {
   readonly floors: readonly FloorSpec[];
   readonly npcsByFloor: Readonly<Record<FloorId, readonly NpcTrader[]>>;
+  readonly floorStats: Readonly<Record<FloorId, FloorStats>>;
   readonly onlineCounts: Readonly<Record<FloorId, number>>;
   readonly trendingPools: readonly TrendingPoolSummary[];
   readonly seededAt: number;
@@ -365,7 +455,6 @@ export interface OnlinePlayer {
   readonly handle: string;
   readonly earnedFloor: FloorId;
   readonly viewingFloor: FloorId;
-  readonly isSpectator: boolean;
   readonly realizedPnlUsd: number;
   readonly topTokenSymbol: string | null;
   readonly species: CritterSpecies;
@@ -374,23 +463,9 @@ export interface OnlinePlayer {
   readonly seed: number;
   readonly x: number;
   readonly facing: 1 | -1;
-  readonly lastChat: string | null;
-  readonly lastChatAt: number;
   readonly lastActionAt: number;
 }
 
-export interface ChatMessage {
-  readonly id: string;
-  readonly floorId: FloorId;
-  readonly sessionId: string;
-  readonly wallet: SolanaAddress;
-  readonly handle: string;
-  readonly earnedFloor: FloorId;
-  readonly text: string;
-  readonly sentAt: number;
-}
-
-export const MAX_CHAT_LENGTH = 140;
 export const MAX_HANDLE_LENGTH = 20;
 
 export function sanitizeText(raw: string, maxLength: number): string {
@@ -427,11 +502,7 @@ export const clientWsMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('action'),
-    action: z.union([z.literal('hop'), z.literal('nod')]),
-  }),
-  z.object({
-    type: z.literal('chat'),
-    text: z.string().min(1).max(200),
+    action: z.literal('hop'),
   }),
 ]);
 
@@ -443,7 +514,6 @@ export type ServerWsMessage =
       readonly selfSessionId: string;
       readonly floorId: FloorId;
       readonly players: readonly OnlinePlayer[];
-      readonly recentChat: readonly ChatMessage[];
       readonly onlineCounts: Readonly<Record<FloorId, number>>;
     }
   | {
@@ -466,14 +536,10 @@ export type ServerWsMessage =
   | {
       readonly type: 'player_action';
       readonly sessionId: string;
-      readonly action: 'hop' | 'nod';
-    }
-  | {
-      readonly type: 'chat';
-      readonly message: ChatMessage;
+      readonly action: 'hop';
     }
   | {
       readonly type: 'error';
-      readonly code: 'INVALID_MESSAGE' | 'INVALID_WALLET' | 'CHAT_LOCKED' | 'RATE_LIMITED' | 'NOT_JOINED';
+      readonly code: 'INVALID_MESSAGE' | 'INVALID_WALLET' | 'RATE_LIMITED' | 'NOT_JOINED';
       readonly message: string;
     };

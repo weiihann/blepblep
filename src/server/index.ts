@@ -308,11 +308,6 @@ export function createApp(options: AppOptions = {}): BlepApp {
         applyResult(ws, result);
         return;
       }
-      case 'chat': {
-        const result = rooms.chat(ws.data.sessionId, msg.text);
-        applyResult(ws, result);
-        return;
-      }
     }
   }
 
@@ -323,6 +318,7 @@ export function createApp(options: AppOptions = {}): BlepApp {
     const listenPort = portOverride ?? port;
     runningServer = Bun.serve<WsData>({
       port: listenPort,
+      idleTimeout: 30,
       fetch: (req, server) => handleRequest(req, server),
       websocket: {
         message(ws, message) {

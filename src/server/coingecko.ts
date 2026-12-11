@@ -2,15 +2,19 @@ import { z } from 'zod';
 import {
   FLOOR_IDS,
   FLOORS,
+  classifyTraderArchetype,
+  computeRoiPct,
   critterStyleForWallet,
   floorForRealizedPnl,
   parseSolanaAddress,
   shortAddress,
   type FloorId,
+  type FloorStats,
   type FloorsResponse,
   type NpcTrader,
   type SolanaAddress,
   type TokenHighlight,
+  type TraderArchetype,
   type TraderSource,
   type TrendingPoolSummary,
   type WalletBalanceRow,
@@ -23,11 +27,11 @@ const COINGECKO_BASE_URL = 'https://pro-api.coingecko.com/api/v3';
 export const CACHE_TTL_MS = 60 * 60 * 1000;
 export const SEED_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_CREDITS = 5_000;
-const MAX_TRENDING_TOKENS = 10;
-const MIN_NPCS_PER_FLOOR = 4;
-const TARGET_NPCS_PER_FLOOR = 5;
-const MAX_NPCS_PER_FLOOR = 6;
+const MAX_TRENDING_TOKENS = 18;
+const MIN_NPCS_PER_FLOOR = 5;
+const MAX_NPCS_PER_FLOOR = 30;
 const AUTOMATED_TRADE_THRESHOLD = 1_000;
+const WALLET_AUTOMATED_TRADE_THRESHOLD = 2_500;
 
 const EXCLUDED_MINTS = new Set<string>([
   'So11111111111111111111111111111111111111112',
@@ -52,6 +56,9 @@ const EXCLUDED_SYMBOLS = new Set<string>([
   'FDUSD',
   'USDE',
   'USD1',
+  'CASH',
+  'USDY',
+  'USX',
   'EURC',
   'BUSD',
   'TUSD',
@@ -146,6 +153,11 @@ const topTradersResponseSchema = z.object({
                 label: z.string().nullable().optional(),
                 realized_pnl_usd: numericValueSchema.optional(),
                 unrealized_pnl_usd: numericValueSchema.optional(),
+                total_buy_usd: numericValueSchema.optional(),
+                total_sell_usd: numericValueSchema.optional(),
+                average_buy_price_usd: numericValueSchema.optional(),
+                average_sell_price_usd: numericValueSchema.optional(),
+                token_balance: numericValueSchema.optional(),
                 total_buy_count: integerValueSchema.optional(),
                 total_sell_count: integerValueSchema.optional(),
                 explorer_url: z.string().nullable().optional(),
@@ -187,6 +199,10 @@ const walletPnlResponseSchema = z.object({
                 symbol: z.string().nullable().optional(),
                 realized_pnl_usd: numericValueSchema.optional(),
                 unrealized_pnl_usd: numericValueSchema.optional(),
+                total_buy_usd: numericValueSchema.optional(),
+                total_sell_usd: numericValueSchema.optional(),
+                average_buy_price_usd: numericValueSchema.optional(),
+                average_sell_price_usd: numericValueSchema.optional(),
                 total_buy_count: integerValueSchema.optional(),
                 total_sell_count: integerValueSchema.optional(),
               }),
@@ -687,21 +703,147 @@ function buildNpcQuote(
     : `Six-figure realized play on $${tokenSymbol} up in the Penthouse.`;
 }
 
+function summarizeTokenStats(
+  realizedPnlUsd: number,
+  tokenStats: readonly TokenHighlight[],
+): {
+  readonly totalBuys: number;
+  readonly totalSells: number;
+  readonly winRatePct: number | null;
+  readonly archetype: TraderArchetype;
+} {
+  let totalBuys = 0;
+  let totalSells = 0;
+  let totalBuyUsd = 0;
+  let winningTokens = 0;
+  let anyTokenAutomated = false;
+
+  for (const row of tokenStats) {
+    totalBuys += row.buys;
+    totalSells += row.sells;
+    if (row.totalBuyUsd !== null && Number.isFinite(row.totalBuyUsd) && row.totalBuyUsd > 0) {
+      totalBuyUsd += row.totalBuyUsd;
+    }
+    if (row.realizedPnlUsd > 0) {
+      winningTokens += 1;
+    }
+    if (row.buys + row.sells > AUTOMATED_TRADE_THRESHOLD) {
+      anyTokenAutomated = true;
+    }
+  }
+
+  const winRatePct = tokenStats.length === 0 ? null : (winningTokens / tokenStats.length) * 100;
+  const isAutomated = anyTokenAutomated || totalBuys + totalSells > WALLET_AUTOMATED_TRADE_THRESHOLD;
+  const roiPct = computeRoiPct(realizedPnlUsd, totalBuyUsd);
+  const archetype = classifyTraderArchetype({
+    realizedPnlUsd,
+    buys: totalBuys,
+    sells: totalSells,
+    totalBuyUsd,
+    isAutomated,
+    roiPct,
+  });
+
+  return { totalBuys, totalSells, winRatePct, archetype };
+}
+
+function computeFloorStats(
+  npcsByFloor: Readonly<Record<FloorId, readonly NpcTrader[]>>,
+): Record<FloorId, FloorStats> {
+  const stats = createEmptyFloorMap<FloorStats>(() => ({
+    totalTraders: 0,
+    liveTraders: 0,
+    humanTraders: 0,
+    botTraders: 0,
+    combinedRealizedPnlUsd: 0,
+    topTokenSymbol: null,
+  }));
+
+  for (const floorId of FLOOR_IDS) {
+    const npcs = npcsByFloor[floorId];
+    let liveTraders = 0;
+    let humanTraders = 0;
+    let botTraders = 0;
+    let combinedRealizedPnlUsd = 0;
+    const liveTokenCounts = new Map<string, number>();
+
+    for (const npc of npcs) {
+      combinedRealizedPnlUsd += npc.realizedPnlUsd;
+      if (npc.isAutomated) {
+        botTraders += 1;
+      } else {
+        humanTraders += 1;
+      }
+      if (!npc.isSample) {
+        liveTraders += 1;
+        liveTokenCounts.set(npc.tokenSymbol, (liveTokenCounts.get(npc.tokenSymbol) ?? 0) + 1);
+      }
+    }
+
+    let topTokenSymbol: string | null = null;
+    if (liveTokenCounts.size > 0) {
+      let bestCount = -1;
+      for (const [symbol, count] of liveTokenCounts) {
+        if (count > bestCount) {
+          bestCount = count;
+          topTokenSymbol = symbol;
+        }
+      }
+    } else {
+      topTokenSymbol = npcs[0]?.tokenSymbol ?? null;
+    }
+
+    stats[floorId] = {
+      totalTraders: npcs.length,
+      liveTraders,
+      humanTraders,
+      botTraders,
+      combinedRealizedPnlUsd,
+      topTokenSymbol,
+    };
+  }
+
+  return stats;
+}
+
 function sampleSeedToNpc(seed: SampleTraderSeed): NpcTrader {
   const wallet = parseSolanaAddress(seed.wallet);
   if (!wallet) {
     throw new Error(`Invalid sample Solana address: ${seed.wallet}`);
   }
   const style = critterStyleForWallet(wallet, seed.realizedPnlUsd, seed.floorId);
+  const isAutomated = seed.buys + seed.sells > AUTOMATED_TRADE_THRESHOLD;
+  const totalBuyUsd =
+    seed.realizedPnlUsd >= 0
+      ? Math.max(120, Math.round(seed.realizedPnlUsd * 1.4 + seed.buys * 35))
+      : Math.round(Math.abs(seed.realizedPnlUsd) * 2.2);
+  const totalSellUsd = seed.sells === 0 ? 0 : Math.max(0, totalBuyUsd + seed.realizedPnlUsd);
+  const roiPct = computeRoiPct(seed.realizedPnlUsd, totalBuyUsd);
+  const archetype = classifyTraderArchetype({
+    realizedPnlUsd: seed.realizedPnlUsd,
+    buys: seed.buys,
+    sells: seed.sells,
+    totalBuyUsd,
+    isAutomated,
+    roiPct,
+  });
+
   return {
     wallet,
     displayName: seed.displayName,
     floorId: seed.floorId,
     realizedPnlUsd: seed.realizedPnlUsd,
     unrealizedPnlUsd: seed.unrealizedPnlUsd,
+    totalBuyUsd,
+    totalSellUsd,
+    avgBuyPriceUsd: null,
+    avgSellPriceUsd: null,
+    tokenBalance: null,
+    roiPct,
+    archetype,
     buys: seed.buys,
     sells: seed.sells,
-    isAutomated: seed.buys + seed.sells > AUTOMATED_TRADE_THRESHOLD,
+    isAutomated,
     tokenSymbol: seed.tokenSymbol,
     tokenName: seed.tokenName,
     tokenAddress: seed.tokenAddress,
@@ -746,6 +888,11 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
       symbol: sampleNpc.tokenSymbol,
       name: sampleNpc.tokenName,
       realizedPnlUsd: sampleNpc.realizedPnlUsd,
+      unrealizedPnlUsd: sampleNpc.unrealizedPnlUsd,
+      totalBuyUsd: sampleNpc.totalBuyUsd,
+      totalSellUsd: sampleNpc.totalSellUsd,
+      avgBuyPriceUsd: null,
+      avgSellPriceUsd: null,
       buys: sampleNpc.buys,
       sells: sampleNpc.sells,
     };
@@ -756,17 +903,24 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
       sampleNpc.realizedPnlUsd >= 0
         ? -Math.round(Math.max(45, Math.min(2_500, sampleNpc.realizedPnlUsd * 0.08)))
         : Math.round(Math.max(25, Math.min(600, Math.abs(sampleNpc.realizedPnlUsd) * 0.12)));
+    const secondaryBuyUsd = Math.max(100, Math.round(Math.abs(secondaryPnl) * 2.5));
     const secondaryToken: TokenHighlight = {
       address: secondaryPool.tokenAddress,
       symbol: secondaryPool.symbol,
       name: secondaryPool.name,
       realizedPnlUsd: secondaryPnl,
+      unrealizedPnlUsd: null,
+      totalBuyUsd: secondaryBuyUsd,
+      totalSellUsd: Math.max(0, secondaryBuyUsd + secondaryPnl),
+      avgBuyPriceUsd: null,
+      avgSellPriceUsd: null,
       buys: Math.max(1, Math.floor(sampleNpc.buys / 3)),
       sells: Math.max(1, Math.floor(sampleNpc.sells / 3)),
     };
     const sorted = [primaryToken, secondaryToken].sort(
       (a, b) => b.realizedPnlUsd - a.realizedPnlUsd,
     );
+    const summary = summarizeTokenStats(sampleNpc.realizedPnlUsd, sorted);
     return {
       profile: {
         wallet,
@@ -775,6 +929,10 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
         realizedPnlUsd: sampleNpc.realizedPnlUsd,
         unrealizedPnlUsd: sampleNpc.unrealizedPnlUsd ?? 0,
         totalTokensTraded: sorted.length,
+        winRatePct: summary.winRatePct,
+        totalBuys: summary.totalBuys,
+        totalSells: summary.totalSells,
+        archetype: summary.archetype,
         topToken: sorted[0] ?? null,
         worstToken: sorted[sorted.length - 1] ?? null,
         species: sampleNpc.species,
@@ -802,23 +960,37 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
     SAMPLE_TRENDING_POOLS[(style.seed + 2) % SAMPLE_TRENDING_POOLS.length] ??
     SAMPLE_TRENDING_POOLS[1]!;
 
+  const primaryBuyUsd = Math.max(300, Math.round(Math.abs(realizedPnlUsd) * 1.8));
   const primaryToken: TokenHighlight = {
     address: pool.tokenAddress,
     symbol: pool.symbol,
     name: pool.name,
     realizedPnlUsd,
+    unrealizedPnlUsd: Math.round(realizedPnlUsd * 0.12),
+    totalBuyUsd: primaryBuyUsd,
+    totalSellUsd: Math.max(0, primaryBuyUsd + realizedPnlUsd),
+    avgBuyPriceUsd: null,
+    avgSellPriceUsd: null,
     buys: 8 + (style.seed % 20),
     sells: 6 + (style.seed % 18),
   };
+  const secondaryPnl = realizedPnlUsd >= 0 ? -180 : 95;
+  const secondaryBuyUsd = Math.max(150, Math.round(Math.abs(secondaryPnl) * 2.4));
   const secondaryToken: TokenHighlight = {
     address: altPool.tokenAddress,
     symbol: altPool.symbol,
     name: altPool.name,
-    realizedPnlUsd: realizedPnlUsd >= 0 ? -180 : 95,
+    realizedPnlUsd: secondaryPnl,
+    unrealizedPnlUsd: null,
+    totalBuyUsd: secondaryBuyUsd,
+    totalSellUsd: Math.max(0, secondaryBuyUsd + secondaryPnl),
+    avgBuyPriceUsd: null,
+    avgSellPriceUsd: null,
     buys: 4,
     sells: 4,
   };
   const sorted = [primaryToken, secondaryToken].sort((a, b) => b.realizedPnlUsd - a.realizedPnlUsd);
+  const summary = summarizeTokenStats(realizedPnlUsd, sorted);
 
   return {
     profile: {
@@ -828,6 +1000,10 @@ function buildSampleProfile(wallet: SolanaAddress, now: number): {
       realizedPnlUsd,
       unrealizedPnlUsd: Math.round(realizedPnlUsd * 0.12),
       totalTokensTraded: sorted.length,
+      winRatePct: summary.winRatePct,
+      totalBuys: summary.totalBuys,
+      totalSells: summary.totalSells,
+      archetype: summary.archetype,
       topToken: sorted[0] ?? null,
       worstToken: sorted[sorted.length - 1] ?? null,
       species: style.species,
@@ -927,6 +1103,7 @@ interface CachedDetailEntry {
 
 interface SeedState {
   readonly npcsByFloor: Readonly<Record<FloorId, readonly NpcTrader[]>>;
+  readonly floorStats: Readonly<Record<FloorId, FloorStats>>;
   readonly trendingPools: readonly TrendingPoolSummary[];
   readonly seededAt: number;
   readonly source: TraderSource;
@@ -983,10 +1160,11 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
   function buildSampleSeedState(now: number): SeedState {
     const npcsByFloor = createEmptyFloorMap<readonly NpcTrader[]>(() => []);
     for (const floorId of FLOOR_IDS) {
-      npcsByFloor[floorId] = SAMPLE_NPCS_BY_FLOOR[floorId].slice(0, TARGET_NPCS_PER_FLOOR);
+      npcsByFloor[floorId] = SAMPLE_NPCS_BY_FLOOR[floorId].slice(0, MIN_NPCS_PER_FLOOR);
     }
     return {
       npcsByFloor,
+      floorStats: computeFloorStats(npcsByFloor),
       trendingPools: SAMPLE_TRENDING_POOLS,
       seededAt: now,
       source: 'sample',
@@ -1108,7 +1286,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       if (selected.length < MIN_NPCS_PER_FLOOR) {
         const usedWallets = new Set<string>(selected.map((npc) => npc.wallet));
         for (const sample of SAMPLE_NPCS_BY_FLOOR[floorId]) {
-          if (selected.length >= TARGET_NPCS_PER_FLOOR) {
+          if (selected.length >= MIN_NPCS_PER_FLOOR) {
             break;
           }
           if (!usedWallets.has(sample.wallet)) {
@@ -1154,73 +1332,106 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     }
 
     const liveByWallet = new Map<string, NpcTrader>();
+    const SEED_CONCURRENCY = 6;
 
-    for (const token of trendingPools) {
+    for (let i = 0; i < trendingPools.length; i += SEED_CONCURRENCY) {
       if (creditsSpent >= maxCredits) {
         break;
       }
-      const tradersOutcome = await requestJson(
-        `/onchain/networks/solana/tokens/${encodeURIComponent(token.tokenAddress)}/top_traders?traders=50&sort=realized_pnl_usd_desc`,
+      const batch = trendingPools.slice(i, i + SEED_CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (token) => {
+          const outcome = await requestJson(
+            `/onchain/networks/solana/tokens/${encodeURIComponent(token.tokenAddress)}/top_traders?traders=50&sort=realized_pnl_usd_desc`,
+          );
+          return { token, outcome };
+        }),
       );
-      if (!tradersOutcome.ok) {
-        continue;
-      }
 
-      const parsed = topTradersResponseSchema.safeParse(tradersOutcome.data);
-      if (!parsed.success) {
-        continue;
-      }
-
-      const traders = parsed.data.data?.attributes?.traders ?? [];
-      for (const trader of traders) {
-        const wallet = parseSolanaAddress(trader.address);
-        if (!wallet) {
+      for (const { token, outcome: tradersOutcome } of batchResults) {
+        if (!tradersOutcome.ok) {
           continue;
         }
-        const realizedPnlUsd = trader.realized_pnl_usd ?? 0;
-        const unrealizedPnlUsd = trader.unrealized_pnl_usd ?? null;
-        const buys = trader.total_buy_count ?? 0;
-        const sells = trader.total_sell_count ?? 0;
-        const isAutomated = buys + sells > AUTOMATED_TRADE_THRESHOLD;
-        const floorId = floorForRealizedPnl(realizedPnlUsd);
-        const style = critterStyleForWallet(wallet, realizedPnlUsd, floorId);
-        const label = trader.label?.trim();
-        const displayName =
-          label && !/^wallet\s*\d+$/i.test(label) ? label.slice(0, 20) : shortAddress(wallet);
 
-        const candidate: NpcTrader = {
-          wallet,
-          displayName,
-          floorId,
-          realizedPnlUsd,
-          unrealizedPnlUsd,
-          buys,
-          sells,
-          isAutomated,
-          tokenSymbol: token.symbol,
-          tokenName: token.name,
-          tokenAddress: token.tokenAddress,
-          quote: buildNpcQuote(token.symbol, realizedPnlUsd, floorId, isAutomated),
-          species: style.species,
-          accentColor: style.accentColor,
-          mood: style.mood,
-          seed: style.seed,
-          explorerUrl: explorerUrlFor(wallet, trader.explorer_url),
-          source: 'live-coingecko',
-          isSample: false,
-        };
+        const parsed = topTradersResponseSchema.safeParse(tradersOutcome.data);
+        if (!parsed.success) {
+          continue;
+        }
 
-        const existing = liveByWallet.get(wallet);
-        if (!existing || Math.abs(candidate.realizedPnlUsd) > Math.abs(existing.realizedPnlUsd)) {
-          liveByWallet.set(wallet, candidate);
+        const traders = parsed.data.data?.attributes?.traders ?? [];
+        for (const trader of traders) {
+          const wallet = parseSolanaAddress(trader.address);
+          if (!wallet) {
+            continue;
+          }
+          const realizedPnlUsd = trader.realized_pnl_usd ?? 0;
+          const unrealizedPnlUsd = trader.unrealized_pnl_usd ?? null;
+          const totalBuyUsd = trader.total_buy_usd ?? 0;
+          const totalSellUsd = trader.total_sell_usd ?? 0;
+          const avgBuyPriceUsd = trader.average_buy_price_usd ?? null;
+          const avgSellPriceUsd = trader.average_sell_price_usd ?? null;
+          const tokenBalance = trader.token_balance ?? null;
+          const buys = trader.total_buy_count ?? 0;
+          const sells = trader.total_sell_count ?? 0;
+          const isAutomated = buys + sells > AUTOMATED_TRADE_THRESHOLD;
+          const roiPct = computeRoiPct(realizedPnlUsd, totalBuyUsd);
+          const archetype = classifyTraderArchetype({
+            realizedPnlUsd,
+            buys,
+            sells,
+            totalBuyUsd,
+            isAutomated,
+            roiPct,
+          });
+          const floorId = floorForRealizedPnl(realizedPnlUsd);
+          const style = critterStyleForWallet(wallet, realizedPnlUsd, floorId);
+          const label = trader.label?.trim();
+          const displayName =
+            label && !/^wallet\s*\d+$/i.test(label) ? label.slice(0, 20) : shortAddress(wallet);
+
+          const candidate: NpcTrader = {
+            wallet,
+            displayName,
+            floorId,
+            realizedPnlUsd,
+            unrealizedPnlUsd,
+            totalBuyUsd,
+            totalSellUsd,
+            avgBuyPriceUsd,
+            avgSellPriceUsd,
+            tokenBalance,
+            roiPct,
+            archetype,
+            buys,
+            sells,
+            isAutomated,
+            tokenSymbol: token.symbol,
+            tokenName: token.name,
+            tokenAddress: token.tokenAddress,
+            quote: buildNpcQuote(token.symbol, realizedPnlUsd, floorId, isAutomated),
+            species: style.species,
+            accentColor: style.accentColor,
+            mood: style.mood,
+            seed: style.seed,
+            explorerUrl: explorerUrlFor(wallet, trader.explorer_url),
+            source: 'live-coingecko',
+            isSample: false,
+          };
+
+          const existing = liveByWallet.get(wallet);
+          if (!existing || Math.abs(candidate.realizedPnlUsd) > Math.abs(existing.realizedPnlUsd)) {
+            liveByWallet.set(wallet, candidate);
+          }
         }
       }
     }
 
     const liveNpcs = Array.from(liveByWallet.values());
     const hasLive = liveNpcs.length > 0;
+    const npcsByFloor = composeFloorRosters(liveNpcs);
     const nextState: SeedState = {
-      npcsByFloor: composeFloorRosters(liveNpcs),
+      npcsByFloor,
+      floorStats: computeFloorStats(npcsByFloor),
       trendingPools,
       seededAt: nowFn(),
       source: hasLive ? 'live-coingecko' : 'sample',
@@ -1246,6 +1457,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     return {
       floors: FLOOR_IDS.map((id) => FLOORS[id]),
       npcsByFloor: state.npcsByFloor,
+      floorStats: state.floorStats,
       onlineCounts,
       trendingPools: state.trendingPools,
       seededAt: state.seededAt,
@@ -1331,6 +1543,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       if (outcome.reason === 'not_found') {
         const earnedFloor = floorForRealizedPnl(0);
         const style = critterStyleForWallet(wallet, 0, earnedFloor);
+        const summary = summarizeTokenStats(0, []);
         const zeroProfile: WalletProfile = {
           wallet,
           displayName: shortAddress(wallet),
@@ -1338,6 +1551,10 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
           realizedPnlUsd: 0,
           unrealizedPnlUsd: 0,
           totalTokensTraded: 0,
+          winRatePct: summary.winRatePct,
+          totalBuys: summary.totalBuys,
+          totalSells: summary.totalSells,
+          archetype: summary.archetype,
           topToken: null,
           worstToken: null,
           species: style.species,
@@ -1386,6 +1603,11 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
           symbol,
           name,
           realizedPnlUsd: row.realized_pnl_usd ?? 0,
+          unrealizedPnlUsd: row.unrealized_pnl_usd ?? null,
+          totalBuyUsd: row.total_buy_usd ?? null,
+          totalSellUsd: row.total_sell_usd ?? null,
+          avgBuyPriceUsd: row.average_buy_price_usd ?? null,
+          avgSellPriceUsd: row.average_sell_price_usd ?? null,
           buys: row.total_buy_count ?? 0,
           sells: row.total_sell_count ?? 0,
         };
@@ -1395,6 +1617,7 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     const topToken = tokenStats[0] ?? null;
     const worstToken = tokenStats.length > 0 ? (tokenStats[tokenStats.length - 1] ?? null) : null;
     const totalTokensTraded = attrs?.total_tokens ?? solanaNet?.tokens ?? tokenStats.length;
+    const summary = summarizeTokenStats(realizedPnlUsd, tokenStats);
     const earnedFloor = floorForRealizedPnl(realizedPnlUsd);
     const style = critterStyleForWallet(wallet, realizedPnlUsd, earnedFloor);
 
@@ -1405,6 +1628,10 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
       realizedPnlUsd,
       unrealizedPnlUsd,
       totalTokensTraded,
+      winRatePct: summary.winRatePct,
+      totalBuys: summary.totalBuys,
+      totalSells: summary.totalSells,
+      archetype: summary.archetype,
       topToken,
       worstToken,
       species: style.species,
