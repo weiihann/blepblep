@@ -42,9 +42,11 @@ jobs:
         run: bun x wrangler@4 deploy
 
       - name: Sync CoinGecko API secret
-        if: ${{ secrets.COINGECKO_API_KEY != '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
-        run: printf '%s' "$COINGECKO_API_KEY" | bun x wrangler@4 secret put COINGECKO_API_KEY
+        run: |
+          if [ -n "$COINGECKO_API_KEY" ]; then
+            printf '%s' "$COINGECKO_API_KEY" | bun x wrangler@4 secret put COINGECKO_API_KEY
+          fi
