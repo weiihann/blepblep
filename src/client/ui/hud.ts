@@ -7,11 +7,14 @@ import {
   formatUsd,
   MAX_HANDLE_LENGTH,
   sanitizeText,
+  type CameraViewMode,
   type FloorId,
   type FloorsResponse,
   type FloorStats,
   type NpcTrader,
+  type TokenSpotlightResponse,
   type TraderArchetype,
+  type TrendingPoolSummary,
   type WalletProfile,
 } from '../../shared/domain.ts';
 
@@ -19,9 +22,14 @@ export type BannerTone = 'neutral' | 'positive' | 'warning';
 
 export type RosterSortKey = 'pnl' | 'roi' | 'volume' | 'trades';
 
+export type TopInputMode = 'wallet' | 'token';
+
 export interface HudCallbacks {
   readonly onSubmitWallet: (rawWallet: string, handle: string) => void;
   readonly onSelectFloor: (floorId: FloorId) => void;
+  readonly onToggleTowerView: () => void;
+  readonly onSelectToken: (tokenAddress: string, symbol: string) => void;
+  readonly onClearSpotlight: () => void;
   readonly onSelectTrader: (npc: NpcTrader) => void;
   readonly onShuffleCrowd?: () => void;
   readonly onToggleSound: () => void;
@@ -42,6 +50,8 @@ interface FloorButtonRefs {
 }
 
 const MAX_ROSTER_TRADERS = 100;
+const MAX_TRENDING_PILLS = 5;
+const FLOOR_IDS_DESC: readonly FloorId[] = [5, 4, 3, 2, 1] as const;
 
 const ROSTER_SORT_OPTIONS: readonly { readonly key: RosterSortKey; readonly label: string }[] = [
   { key: 'pnl', label: 'PnL' },
@@ -98,6 +108,14 @@ function formatTokenTicker(symbol: string): string {
   return trimmed.startsWith('$') ? trimmed : `$${trimmed}`;
 }
 
+function formatCompactPct(value: number): string {
+  if (!Number.isFinite(value)) {
+    return '';
+  }
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(0)}%`;
+}
+
 function deriveFloorStats(npcs: readonly NpcTrader[]): FloorStats {
   let liveTraders = 0;
   let humanTraders = 0;
@@ -151,8 +169,8 @@ function compareTraders(a: NpcTrader, b: NpcTrader, sortKey: RosterSortKey): num
 export class HudController {
   private readonly callbacks: HudCallbacks;
 
-  private readonly connDotEl: HTMLElement;
-  private readonly connLabelEl: HTMLElement;
+  private readonly walletModeBtn: HTMLButtonElement;
+  private readonly tokenModeBtn: HTMLButtonElement;
   private readonly handleInput: HTMLInputElement;
   private readonly walletInput: HTMLInputElement;
   private readonly submitBtn: HTMLButtonElement;
@@ -164,14 +182,13 @@ export class HudController {
   private readonly shareBtn: HTMLButtonElement;
   private readonly soundBtn: HTMLButtonElement;
 
+  private readonly towerViewBtn: HTMLButtonElement;
   private readonly floorButtons = new Map<FloorId, FloorButtonRefs>();
   private readonly floorSummaryCountEl: HTMLElement;
   private readonly floorSummaryPnlEl: HTMLElement;
   private readonly rosterToggleBtn: HTMLButtonElement;
 
   private readonly floorBannerEl: HTMLElement;
-  private readonly bannerBadgeEl: HTMLElement;
-  private readonly bannerTextEl: HTMLElement;
   private bannerRevertTimer: number | null = null;
 
   private readonly rosterPanelEl: HTMLElement;
@@ -185,8 +202,12 @@ export class HudController {
 
   private floorsData: FloorsResponse | null = null;
   private selfProfile: WalletProfile | null = null;
+  private inputMode: TopInputMode = 'wallet';
+  private viewMode: CameraViewMode = 'floor';
   private viewingFloor: FloorId = 2;
   private earnedFloor: FloorId | null = null;
+  private spotlight: TokenSpotlightResponse | null = null;
+  private spotlightLoading = false;
   private rosterOpen = false;
   private rosterSort: RosterSortKey = 'pnl';
   private rosterHumansOnly = false;
@@ -204,18 +225,28 @@ export class HudController {
     const brandMark = createEl('span', 'hud-brand-mark', '◈');
     brandMark.setAttribute('aria-hidden', 'true');
     brand.append(brandMark, createEl('span', undefined, 'BLEPBLEP'));
-
-    const connPill = createEl('span', 'hud-conn-pill');
-    connPill.dataset.status = 'connecting';
-    this.connDotEl = createEl('span', 'hud-conn-dot');
-    this.connLabelEl = createEl('span', 'hud-conn-label', 'SYNC');
-    connPill.append(this.connDotEl, this.connLabelEl);
-    brandGroup.append(brand, connPill);
+    brandGroup.appendChild(brand);
 
     const centerWrap = createEl('div', 'hud-center');
 
     const walletForm = createEl('form', 'hud-wallet-form');
     walletForm.noValidate = true;
+
+    const modeToggle = createEl('div', 'hud-mode-toggle');
+    modeToggle.setAttribute('role', 'group');
+    modeToggle.setAttribute('aria-label', 'Search mode');
+
+    this.walletModeBtn = createEl('button', 'hud-mode-btn is-active', 'Wallet');
+    this.walletModeBtn.type = 'button';
+    this.walletModeBtn.setAttribute('aria-pressed', 'true');
+    this.walletModeBtn.addEventListener('click', () => this.setInputMode('wallet'));
+
+    this.tokenModeBtn = createEl('button', 'hud-mode-btn', 'Token');
+    this.tokenModeBtn.type = 'button';
+    this.tokenModeBtn.setAttribute('aria-pressed', 'false');
+    this.tokenModeBtn.addEventListener('click', () => this.setInputMode('token'));
+
+    modeToggle.append(this.walletModeBtn, this.tokenModeBtn);
 
     this.handleInput = createEl('input', 'hud-input hud-handle-input');
     this.handleInput.type = 'text';
@@ -244,17 +275,28 @@ export class HudController {
 
     walletForm.addEventListener('submit', (event) => {
       event.preventDefault();
-      const rawWallet = this.walletInput.value.trim();
+      const raw = this.walletInput.value.trim();
+      if (this.inputMode === 'token') {
+        if (!raw) {
+          this.setWalletLoading(false, 'Paste a Solana token address to spotlight.');
+          this.walletInput.focus();
+          return;
+        }
+        this.setWalletLoading(false, null);
+        this.callbacks.onSelectToken(raw, '');
+        return;
+      }
+
       const cleanHandle = sanitizeText(this.handleInput.value, MAX_HANDLE_LENGTH);
-      if (!rawWallet) {
+      if (!raw) {
         this.setWalletLoading(false, 'Paste a Solana wallet address or pick a preset.');
         this.walletInput.focus();
         return;
       }
-      this.callbacks.onSubmitWallet(rawWallet, cleanHandle);
+      this.callbacks.onSubmitWallet(raw, cleanHandle);
     });
 
-    walletForm.append(this.handleInput, this.walletInput, this.submitBtn);
+    walletForm.append(modeToggle, this.handleInput, this.walletInput, this.submitBtn);
 
     this.walletErrorEl = createEl('div', 'hud-wallet-error');
     this.walletErrorEl.hidden = true;
@@ -291,6 +333,14 @@ export class HudController {
     elements.hudTop.append(brandGroup, centerWrap, controls);
 
     elements.floorBar.replaceChildren();
+
+    this.towerViewBtn = createEl('button', 'floor-tower-btn', 'TOWER VIEW');
+    this.towerViewBtn.type = 'button';
+    this.towerViewBtn.setAttribute('aria-pressed', 'false');
+    this.towerViewBtn.title = 'Toggle 5-story Tower View (T)';
+    this.towerViewBtn.addEventListener('click', () => this.callbacks.onToggleTowerView());
+    elements.floorBar.appendChild(this.towerViewBtn);
+
     for (const floorId of FLOOR_IDS) {
       const spec = FLOORS[floorId];
       const btn = createEl('button', 'floor-tab');
@@ -306,17 +356,13 @@ export class HudController {
       const name = createEl('span', 'floor-tab-name', spec.name);
       const range = createEl('span', 'floor-tab-range', spec.rangeLabel);
 
-      const onlineWrap = createEl('span', 'floor-tab-online');
-      onlineWrap.title = 'Online players on this floor';
-      const onlineDot = createEl('span', 'floor-online-dot');
-      onlineDot.setAttribute('aria-hidden', 'true');
-      const countEl = createEl('span', 'floor-online-count', '0');
-      onlineWrap.append(onlineDot, countEl);
+      const countEl = createEl('span', 'floor-tab-count', '0');
+      countEl.title = 'Live traders on this floor';
 
       const yourBadgeEl = createEl('span', 'floor-your-badge', 'YOUR FLOOR');
       yourBadgeEl.hidden = true;
 
-      btn.append(dot, code, name, range, onlineWrap, yourBadgeEl);
+      btn.append(dot, code, name, range, countEl, yourBadgeEl);
       btn.addEventListener('click', () => this.callbacks.onSelectFloor(floorId));
 
       elements.floorBar.appendChild(btn);
@@ -345,11 +391,6 @@ export class HudController {
 
     floorBarActions.append(floorSummaryChip, this.rosterToggleBtn);
     elements.floorBar.appendChild(floorBarActions);
-
-    elements.floorBanner.replaceChildren();
-    this.bannerBadgeEl = createEl('span', 'floor-banner-badge', 'F2 · LOBBY');
-    this.bannerTextEl = createEl('span', 'floor-banner-text', FLOORS[2].tagline);
-    elements.floorBanner.append(this.bannerBadgeEl, this.bannerTextEl);
 
     elements.rosterPanel.replaceChildren();
     elements.rosterPanel.hidden = true;
@@ -436,12 +477,10 @@ export class HudController {
 
     this.setViewingFloor(2, null);
     this.setSoundEnabled(true);
-    this.setConnectionStatus('connecting');
   }
 
   setFloorsData(data: FloorsResponse): void {
     this.floorsData = data;
-    this.setOnlineCounts(data.onlineCounts);
 
     this.presetsWrap.replaceChildren();
     if (data.presets.length > 0) {
@@ -458,6 +497,7 @@ export class HudController {
         pill.title = `${preset.label} (${preset.wallet})`;
 
         pill.addEventListener('click', () => {
+          this.setInputMode('wallet');
           this.walletInput.value = preset.wallet;
           const handle = sanitizeText(this.handleInput.value, MAX_HANDLE_LENGTH);
           this.callbacks.onSubmitWallet(preset.wallet, handle);
@@ -467,6 +507,7 @@ export class HudController {
     }
 
     this.syncFloorBar();
+    this.renderBanner();
     this.renderRoster();
   }
 
@@ -484,7 +525,7 @@ export class HudController {
       return;
     }
 
-    if (document.activeElement !== this.walletInput) {
+    if (this.inputMode === 'wallet' && document.activeElement !== this.walletInput) {
       this.walletInput.value = profile.wallet;
     }
 
@@ -500,6 +541,16 @@ export class HudController {
     this.syncFloorBar();
   }
 
+  setViewMode(mode: CameraViewMode): void {
+    this.viewMode = mode;
+    this.towerViewBtn.classList.toggle('is-active', mode === 'tower');
+    this.towerViewBtn.setAttribute('aria-pressed', String(mode === 'tower'));
+
+    this.syncFloorBar();
+    this.renderBanner();
+    this.renderRoster();
+  }
+
   setViewingFloor(floorId: FloorId, earnedFloor: FloorId | null): void {
     this.viewingFloor = floorId;
     this.earnedFloor = earnedFloor;
@@ -507,20 +558,17 @@ export class HudController {
     document.documentElement.dataset.floor = String(floorId);
 
     this.syncFloorBar();
-    this.renderDefaultFloorBanner();
+    this.renderBanner();
     this.renderRoster();
   }
 
-  setOnlineCounts(counts: Readonly<Record<FloorId, number>>): void {
-    for (const floorId of FLOOR_IDS) {
-      const refs = this.floorButtons.get(floorId);
-      if (!refs) {
-        continue;
-      }
-      const count = counts[floorId] ?? 0;
-      refs.countEl.textContent = String(count);
-      refs.button.dataset.hasOnline = count > 0 ? 'true' : 'false';
-    }
+  setSpotlight(spotlight: TokenSpotlightResponse | null, loading = false): void {
+    this.spotlight = spotlight;
+    this.spotlightLoading = loading;
+
+    this.syncFloorBar();
+    this.renderBanner();
+    this.renderRoster();
   }
 
   setSoundEnabled(enabled: boolean): void {
@@ -528,20 +576,6 @@ export class HudController {
     this.soundBtn.classList.toggle('is-active', enabled);
     this.soundBtn.setAttribute('aria-pressed', String(enabled));
     this.soundBtn.title = enabled ? 'Mute audio cues' : 'Enable audio cues';
-  }
-
-  setConnectionStatus(status: 'connecting' | 'connected' | 'offline'): void {
-    const pill = this.connDotEl.parentElement;
-    if (pill) {
-      pill.dataset.status = status;
-    }
-    if (status === 'connected') {
-      this.connLabelEl.textContent = 'LIVE';
-    } else if (status === 'connecting') {
-      this.connLabelEl.textContent = 'SYNC';
-    } else {
-      this.connLabelEl.textContent = 'OFFLINE';
-    }
   }
 
   setWalletLoading(loading: boolean, error?: string | null): void {
@@ -583,71 +617,256 @@ export class HudController {
   }
 
   showBanner(text: string, tone: BannerTone = 'neutral'): void {
-    const floor = FLOORS[this.viewingFloor];
-    this.floorBannerEl.dataset.tone = tone;
-    this.bannerBadgeEl.textContent = `${floor.code} · ${floor.name}`;
-    this.bannerTextEl.textContent = text;
-
     if (this.bannerRevertTimer !== null) {
       window.clearTimeout(this.bannerRevertTimer);
     }
+
+    this.floorBannerEl.replaceChildren();
+    this.floorBannerEl.dataset.tone = tone;
+    this.floorBannerEl.dataset.spotlight = 'false';
+
+    const badgeText =
+      this.viewMode === 'tower'
+        ? 'TOWER VIEW'
+        : `${FLOORS[this.viewingFloor].code} · ${FLOORS[this.viewingFloor].name}`;
+    this.floorBannerEl.append(
+      createEl('span', 'floor-banner-badge', badgeText),
+      createEl('span', 'floor-banner-text', text),
+    );
+
     this.bannerRevertTimer = window.setTimeout(() => {
       this.bannerRevertTimer = null;
-      this.renderDefaultFloorBanner();
+      this.renderBanner();
     }, 5000);
   }
 
-  private getCurrentFloorNpcs(): readonly NpcTrader[] {
+  private setInputMode(mode: TopInputMode): void {
+    if (this.inputMode === mode) {
+      return;
+    }
+    this.inputMode = mode;
+    const isWallet = mode === 'wallet';
+
+    this.walletModeBtn.classList.toggle('is-active', isWallet);
+    this.walletModeBtn.setAttribute('aria-pressed', String(isWallet));
+    this.tokenModeBtn.classList.toggle('is-active', !isWallet);
+    this.tokenModeBtn.setAttribute('aria-pressed', String(!isWallet));
+
+    this.handleInput.hidden = !isWallet;
+    this.walletInput.placeholder = isWallet
+      ? 'Paste Solana wallet address...'
+      : 'Paste Solana token address to spotlight...';
+    this.walletInput.setAttribute(
+      'aria-label',
+      isWallet ? 'Solana wallet address' : 'Solana token address',
+    );
+    this.walletInput.value = isWallet ? (this.selfProfile?.wallet ?? '') : '';
+    this.setWalletLoading(false, null);
+  }
+
+  private getFloorStats(floorId: FloorId): FloorStats {
+    const npcs = this.floorsData?.npcsByFloor[floorId] ?? [];
+    return this.floorsData?.floorStats?.[floorId] ?? deriveFloorStats(npcs);
+  }
+
+  private getRosterNpcs(): readonly NpcTrader[] {
+    if (this.spotlight) {
+      if (this.viewMode === 'tower') {
+        return this.spotlight.traders;
+      }
+      return this.spotlight.traders.filter((npc) => npc.floorId === this.viewingFloor);
+    }
+    if (this.viewMode === 'tower') {
+      if (!this.floorsData) {
+        return [];
+      }
+      const all: NpcTrader[] = [];
+      for (const floorId of FLOOR_IDS_DESC) {
+        all.push(...this.floorsData.npcsByFloor[floorId]);
+      }
+      return all;
+    }
     return this.floorsData?.npcsByFloor[this.viewingFloor] ?? [];
   }
 
-  private getCurrentFloorStats(): FloorStats {
-    const npcs = this.getCurrentFloorNpcs();
-    return this.floorsData?.floorStats?.[this.viewingFloor] ?? deriveFloorStats(npcs);
+  private getActiveSummaryStats(): FloorStats {
+    if (this.spotlight) {
+      return deriveFloorStats(this.getRosterNpcs());
+    }
+    if (this.viewMode === 'tower') {
+      let totalTraders = 0;
+      let liveTraders = 0;
+      let humanTraders = 0;
+      let botTraders = 0;
+      let combinedRealizedPnlUsd = 0;
+      for (const floorId of FLOOR_IDS) {
+        const st = this.getFloorStats(floorId);
+        totalTraders += st.totalTraders;
+        liveTraders += st.liveTraders;
+        humanTraders += st.humanTraders;
+        botTraders += st.botTraders;
+        combinedRealizedPnlUsd += st.combinedRealizedPnlUsd;
+      }
+      return {
+        totalTraders,
+        liveTraders,
+        humanTraders,
+        botTraders,
+        combinedRealizedPnlUsd,
+        topTokenSymbol: this.floorsData?.trendingPools[0]?.symbol ?? null,
+      };
+    }
+    return this.getFloorStats(this.viewingFloor);
   }
 
-  private renderDefaultFloorBanner(): void {
+  private renderBanner(): void {
     if (this.bannerRevertTimer !== null) {
       window.clearTimeout(this.bannerRevertTimer);
       this.bannerRevertTimer = null;
     }
 
-    const floor = FLOORS[this.viewingFloor];
-    this.bannerBadgeEl.textContent = `${floor.code} · ${floor.name}`;
+    this.floorBannerEl.replaceChildren();
 
-    if (this.earnedFloor === null) {
+    if (this.spotlightLoading) {
+      this.floorBannerEl.dataset.tone = 'warning';
+      this.floorBannerEl.dataset.spotlight = 'true';
+      const bar = createEl('div', 'spotlight-active-bar');
+      bar.append(
+        createEl('span', 'floor-banner-badge spotlight-badge', 'SPOTLIGHT'),
+        createEl('span', 'floor-banner-text', 'Loading token traders across all 5 floors...'),
+      );
+      this.floorBannerEl.appendChild(bar);
+      return;
+    }
+
+    if (this.spotlight) {
+      this.floorBannerEl.dataset.tone = 'warning';
+      this.floorBannerEl.dataset.spotlight = 'true';
+      const bar = createEl('div', 'spotlight-active-bar');
+
+      const ticker = formatTokenTicker(this.spotlight.symbol);
+      const count = this.spotlight.traders.length;
+      const floorBreakdown = FLOOR_IDS_DESC.filter(
+        (id) => (this.spotlight?.countsByFloor[id] ?? 0) > 0,
+      )
+        .map((id) => `F${id}: ${this.spotlight?.countsByFloor[id] ?? 0}`)
+        .join(' · ');
+
+      const summaryParts = [
+        ticker,
+        `${count} live trader${count === 1 ? '' : 's'}`,
+        `${formatSignedUsd(this.spotlight.combinedRealizedPnlUsd)} combined`,
+      ];
+      if (floorBreakdown) {
+        summaryParts.push(floorBreakdown);
+      }
+
+      const clearBtn = createEl('button', 'spotlight-clear-btn', 'Clear ×');
+      clearBtn.type = 'button';
+      clearBtn.addEventListener('click', () => this.callbacks.onClearSpotlight());
+
+      bar.append(
+        createEl('span', 'floor-banner-badge spotlight-badge', 'SPOTLIGHT'),
+        createEl('span', 'spotlight-active-meta', summaryParts.join(' · ')),
+        clearBtn,
+      );
+      this.floorBannerEl.appendChild(bar);
+      return;
+    }
+
+    this.floorBannerEl.dataset.spotlight = 'false';
+
+    if (this.viewMode === 'tower') {
       this.floorBannerEl.dataset.tone = 'neutral';
-      this.bannerTextEl.textContent = `${floor.tagline} · Paste a Solana wallet to spawn in.`;
-    } else if (this.earnedFloor === this.viewingFloor) {
-      this.floorBannerEl.dataset.tone = 'positive';
-      this.bannerTextEl.textContent = `Your earned floor (${floor.rangeLabel}) · ${floor.tagline}`;
+      this.floorBannerEl.append(
+        createEl('span', 'floor-banner-badge', 'TOWER VIEW'),
+        createEl(
+          'span',
+          'floor-banner-text',
+          '5-Story Solana Trader Tower · Click any floor to ride the elevator, or spotlight a trending token:',
+        ),
+      );
     } else {
-      this.floorBannerEl.dataset.tone = 'neutral';
-      this.bannerTextEl.textContent = `Exploring ${floor.code} (${floor.rangeLabel}) · ${floor.tagline}`;
+      const floor = FLOORS[this.viewingFloor];
+      let text: string;
+      if (this.earnedFloor === null) {
+        this.floorBannerEl.dataset.tone = 'neutral';
+        text = floor.tagline;
+      } else if (this.earnedFloor === this.viewingFloor) {
+        this.floorBannerEl.dataset.tone = 'positive';
+        text = `Your earned floor (${floor.rangeLabel}) · ${floor.tagline}`;
+      } else {
+        this.floorBannerEl.dataset.tone = 'neutral';
+        text = `Exploring ${floor.code} (${floor.rangeLabel}) · ${floor.tagline}`;
+      }
+      this.floorBannerEl.append(
+        createEl('span', 'floor-banner-badge', `${floor.code} · ${floor.name}`),
+        createEl('span', 'floor-banner-text', text),
+      );
+    }
+
+    const pools = this.floorsData?.trendingPools.slice(0, MAX_TRENDING_PILLS) ?? [];
+    if (pools.length > 0) {
+      this.floorBannerEl.appendChild(this.buildTrendingPills(pools));
     }
   }
 
+  private buildTrendingPills(pools: readonly TrendingPoolSummary[]): HTMLElement {
+    const wrap = createEl('div', 'spotlight-pills');
+    wrap.setAttribute('aria-label', 'Trending tokens to spotlight');
+
+    for (const pool of pools) {
+      const pill = createEl('button', 'spotlight-pill');
+      pill.type = 'button';
+      const ticker = formatTokenTicker(pool.symbol);
+      pill.title = `Spotlight ${pool.name} (${ticker}) · 24h Vol ${formatUsd(pool.volume24hUsd)}`;
+      pill.appendChild(createEl('span', 'spotlight-pill-sym', ticker));
+
+      const pctText = formatCompactPct(pool.priceChange24hPct);
+      if (pctText) {
+        const changeEl = createEl('span', 'spotlight-pill-change', pctText);
+        changeEl.dataset.tone = pnlTone(pool.priceChange24hPct);
+        pill.appendChild(changeEl);
+      }
+
+      pill.addEventListener('click', () => {
+        this.callbacks.onSelectToken(pool.tokenAddress, pool.symbol);
+      });
+      wrap.appendChild(pill);
+    }
+
+    return wrap;
+  }
+
   private syncFloorBar(): void {
+    const isTower = this.viewMode === 'tower';
+    this.towerViewBtn.classList.toggle('is-active', isTower);
+    this.towerViewBtn.setAttribute('aria-pressed', String(isTower));
+
     for (const floorId of FLOOR_IDS) {
       const refs = this.floorButtons.get(floorId);
       if (!refs) {
         continue;
       }
-      const isViewing = floorId === this.viewingFloor;
+      const isViewing = !isTower && floorId === this.viewingFloor;
       const isEarned = this.earnedFloor !== null && floorId === this.earnedFloor;
+      const stats = this.getFloorStats(floorId);
 
+      refs.countEl.textContent = String(stats.totalTraders);
       refs.button.classList.toggle('is-active', isViewing);
       refs.button.classList.toggle('is-earned', isEarned);
       refs.button.setAttribute('aria-current', isViewing ? 'page' : 'false');
       refs.yourBadgeEl.hidden = !isEarned;
     }
 
-    const stats = this.getCurrentFloorStats();
-    const total = Math.min(MAX_ROSTER_TRADERS, stats.totalTraders);
-    this.floorSummaryCountEl.textContent = `${stats.totalTraders} trader${stats.totalTraders === 1 ? '' : 's'}`;
-    this.floorSummaryPnlEl.textContent = formatSignedUsd(stats.combinedRealizedPnlUsd);
-    this.floorSummaryPnlEl.dataset.tone = pnlTone(stats.combinedRealizedPnlUsd);
-    this.rosterToggleBtn.textContent = `TRADER ROSTER (${total})`;
+    const summary = this.getActiveSummaryStats();
+    const rosterCount = Math.min(MAX_ROSTER_TRADERS, this.getRosterNpcs().length);
+    this.floorSummaryCountEl.textContent = `${summary.totalTraders} trader${summary.totalTraders === 1 ? '' : 's'}`;
+    this.floorSummaryPnlEl.textContent = formatSignedUsd(summary.combinedRealizedPnlUsd);
+    this.floorSummaryPnlEl.dataset.tone = pnlTone(summary.combinedRealizedPnlUsd);
+    this.rosterToggleBtn.textContent = this.spotlight
+      ? `SPOTLIGHT (${rosterCount})`
+      : `ROSTER (${rosterCount})`;
   }
 
   private syncRosterControlStates(): void {
@@ -662,11 +881,27 @@ export class HudController {
 
   private renderRoster(): void {
     const floor = FLOORS[this.viewingFloor];
-    const npcs = this.getCurrentFloorNpcs();
-    const stats = this.getCurrentFloorStats();
+    const npcs = this.getRosterNpcs();
+    const stats = this.spotlight || this.viewMode === 'tower'
+      ? deriveFloorStats(npcs)
+      : this.getFloorStats(this.viewingFloor);
 
-    this.rosterFloorCodeEl.textContent = floor.code;
-    this.rosterTitleEl.textContent = `${floor.name} Roster`;
+    if (this.spotlight) {
+      const ticker = formatTokenTicker(this.spotlight.symbol);
+      if (this.viewMode === 'tower') {
+        this.rosterFloorCodeEl.textContent = 'SPOT';
+        this.rosterTitleEl.textContent = `${ticker} All Floors`;
+      } else {
+        this.rosterFloorCodeEl.textContent = floor.code;
+        this.rosterTitleEl.textContent = `${ticker} on ${floor.name}`;
+      }
+    } else if (this.viewMode === 'tower') {
+      this.rosterFloorCodeEl.textContent = 'F1-F5';
+      this.rosterTitleEl.textContent = 'Tower Roster';
+    } else {
+      this.rosterFloorCodeEl.textContent = floor.code;
+      this.rosterTitleEl.textContent = `${floor.name} Roster`;
+    }
 
     this.rosterStatsEl.replaceChildren();
     const liveSpan = createEl('span', 'roster-stat-item', `${stats.liveTraders} live`);
@@ -707,24 +942,36 @@ export class HudController {
 
     this.rosterListEl.replaceChildren();
     if (visible.length === 0) {
-      const msg =
-        this.floorsData === null
-          ? 'Loading CoinGecko floor traders...'
-          : this.rosterHumansOnly && npcs.length > 0
-            ? 'No human traders found on this floor. Disable "Humans only" to view bots.'
-            : 'No traders discovered on this floor yet.';
+      let msg: string;
+      if (this.floorsData === null && !this.spotlight) {
+        msg = 'Loading CoinGecko floor traders...';
+      } else if (this.rosterHumansOnly && npcs.length > 0) {
+        msg = 'No human traders found here. Disable "Humans only" to view bots.';
+      } else if (this.spotlight) {
+        msg =
+          this.viewMode === 'tower'
+            ? `No traders found for ${formatTokenTicker(this.spotlight.symbol)}.`
+            : `No ${formatTokenTicker(this.spotlight.symbol)} traders on ${floor.code} ${floor.name}. Switch to Tower View or another floor.`;
+      } else {
+        msg = 'No traders discovered on this floor yet.';
+      }
       this.rosterListEl.appendChild(createEl('div', 'roster-empty', msg));
       return;
     }
 
+    const showFloorPill = this.viewMode === 'tower';
     const fragment = document.createDocumentFragment();
     visible.forEach((npc, index) => {
-      fragment.appendChild(this.createRosterRow(npc, index + 1));
+      fragment.appendChild(this.createRosterRow(npc, index + 1, showFloorPill));
     });
     this.rosterListEl.appendChild(fragment);
   }
 
-  private createRosterRow(npc: NpcTrader, rank: number): HTMLButtonElement {
+  private createRosterRow(
+    npc: NpcTrader,
+    rank: number,
+    showFloorPill: boolean,
+  ): HTMLButtonElement {
     const row = createEl('button', 'roster-row');
     row.type = 'button';
     row.setAttribute('role', 'listitem');
@@ -735,6 +982,13 @@ export class HudController {
     const top = createEl('div', 'roster-row-top');
     const left = createEl('div', 'roster-row-left');
     left.appendChild(createEl('span', 'roster-rank', `#${rank}`));
+    if (showFloorPill) {
+      const floor = FLOORS[npc.floorId];
+      const floorPill = createEl('span', 'roster-floor-pill', floor.code);
+      floorPill.style.backgroundColor = floor.softHex;
+      floorPill.style.borderColor = floor.accentHex;
+      left.appendChild(floorPill);
+    }
     left.appendChild(createEl('span', 'roster-name', npc.displayName));
     if (npc.isSample) {
       left.appendChild(createEl('span', 'roster-demo-pill', 'DEMO'));

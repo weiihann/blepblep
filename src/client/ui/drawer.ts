@@ -19,6 +19,12 @@ export interface WalletDrawerCallbacks {
 }
 
 type ValueTone = 'neutral' | 'positive' | 'warning' | 'danger' | 'accent';
+type DrawerTab = 'profile' | 'duel';
+
+interface SharedTokenPair {
+  readonly yours: TokenHighlight;
+  readonly theirs: TokenHighlight;
+}
 
 function safeHttpsUrl(raw: string, fallback: string): string {
   try {
@@ -54,6 +60,49 @@ function archetypeSlug(archetype: TraderArchetype): string {
     case 'Auto Bot':
       return 'auto-bot';
   }
+}
+
+function tokenKey(stat: TokenHighlight): string {
+  const addr = stat.address.trim();
+  return addr.length > 0 ? addr : stat.symbol.trim().toUpperCase();
+}
+
+function computeDuelShares(
+  selfVal: number,
+  theirVal: number,
+  allowNegative: boolean,
+): { readonly selfPct: number; readonly theirPct: number } {
+  if (!Number.isFinite(selfVal) || !Number.isFinite(theirVal)) {
+    return { selfPct: 50, theirPct: 50 };
+  }
+  if (selfVal === theirVal) {
+    return { selfPct: 50, theirPct: 50 };
+  }
+  if (allowNegative) {
+    if (selfVal >= 0 && theirVal < 0) {
+      return { selfPct: 86, theirPct: 14 };
+    }
+    if (selfVal < 0 && theirVal >= 0) {
+      return { selfPct: 14, theirPct: 86 };
+    }
+    if (selfVal < 0 && theirVal < 0) {
+      const absSelf = Math.abs(selfVal);
+      const absTheir = Math.abs(theirVal);
+      const rawSelf = (absTheir / (absSelf + absTheir)) * 100;
+      const selfPct = Math.max(8, Math.min(92, rawSelf));
+      return { selfPct, theirPct: 100 - selfPct };
+    }
+  }
+  const a = Math.max(0, selfVal);
+  const b = Math.max(0, theirVal);
+  const total = a + b;
+  if (total <= 0) {
+    return { selfPct: 50, theirPct: 50 };
+  }
+  const rawSelf = (a / total) * 100;
+  const selfPct =
+    a === 0 ? 0 : b === 0 ? 100 : Math.max(8, Math.min(92, rawSelf));
+  return { selfPct, theirPct: 100 - selfPct };
 }
 
 function buildTokenSubline(stat: TokenHighlight): string {
@@ -303,7 +352,11 @@ export class WalletDrawerController {
     this.drawerEl.append(head, perf, scroll, this.buildFooter(wallet, floorId));
   }
 
-  renderDetail(detail: WalletDetail, isSelf: boolean): void {
+  renderDetail(
+    detail: WalletDetail,
+    isSelf: boolean,
+    selfDetail?: WalletDetail | null,
+  ): void {
     const { profile } = detail;
     const floor = FLOORS[profile.earnedFloor];
     this.showContainer();
@@ -332,13 +385,137 @@ export class WalletDrawerController {
     const perf = this.buildPerf();
     const scroll = createEl('div', 'ticket-scroll');
 
+    const canCompare = Boolean(selfDetail) && !isSelf && !profile.isSample;
+    const profilePane = this.buildProfilePane(detail, isSelf, !selfDetail && !isSelf);
+
+    if (canCompare && selfDetail) {
+      const duelPane = this.buildDuelPane(selfDetail, detail);
+      duelPane.hidden = true;
+
+      const tabsBar = createEl('div', 'drawer-tabs');
+      tabsBar.setAttribute('role', 'tablist');
+      tabsBar.setAttribute('aria-label', 'Wallet inspector views');
+
+      const profileTab = createEl('button', 'drawer-tab is-active', 'Trader Profile');
+      profileTab.type = 'button';
+      profileTab.setAttribute('role', 'tab');
+      profileTab.setAttribute('aria-selected', 'true');
+
+      const duelTab = createEl('button', 'drawer-tab');
+      duelTab.type = 'button';
+      duelTab.setAttribute('role', 'tab');
+      duelTab.setAttribute('aria-selected', 'false');
+      duelTab.append(
+        createEl('span', undefined, 'Compare vs Me'),
+        createEl('span', 'duel-vs-badge', 'VS'),
+      );
+
+      const activateTab = (tab: DrawerTab): void => {
+        const isProfile = tab === 'profile';
+        profileTab.classList.toggle('is-active', isProfile);
+        profileTab.setAttribute('aria-selected', String(isProfile));
+        duelTab.classList.toggle('is-active', !isProfile);
+        duelTab.setAttribute('aria-selected', String(!isProfile));
+        profilePane.hidden = !isProfile;
+        duelPane.hidden = isProfile;
+        scroll.scrollTop = 0;
+      };
+
+      profileTab.addEventListener('click', () => activateTab('profile'));
+      duelTab.addEventListener('click', () => activateTab('duel'));
+      tabsBar.append(profileTab, duelTab);
+
+      scroll.append(profilePane, duelPane);
+      this.drawerEl.append(
+        head,
+        perf,
+        tabsBar,
+        scroll,
+        this.buildFooter(profile.wallet, profile.earnedFloor),
+      );
+      return;
+    }
+
+    scroll.appendChild(profilePane);
+    this.drawerEl.append(head, perf, scroll, this.buildFooter(profile.wallet, profile.earnedFloor));
+  }
+
+  renderError(wallet: SolanaAddress, message: string): void {
+    this.showContainer();
+    this.drawerEl.replaceChildren();
+
+    const head = this.buildHeader({
+      eyebrow: 'Wallet Inspector',
+      sourceLabel: 'Error',
+      title: shortAddress(wallet),
+      badgeText: 'Unavailable',
+      badgeColor: '#E06B78',
+      badgeSoft: '#FDE8EB',
+      subtitle: 'Could not load onchain wallet telemetry.',
+      wallet,
+      explorerUrl: `https://solscan.io/account/${encodeURIComponent(wallet)}`,
+      isSelf: true,
+    });
+
+    const perf = this.buildPerf();
+    const scroll = createEl('div', 'ticket-scroll');
+
+    const errorNote = createEl('p', 'ticket-note drawer-error-note', message);
+    scroll.appendChild(errorNote);
+
+    this.drawerEl.append(head, perf, scroll, this.buildFooter(wallet, 1));
+  }
+
+  close(): void {
+    if (!this.openState) {
+      return;
+    }
+    this.openState = false;
+    this.drawerEl.classList.remove('is-open');
+    this.drawerEl.hidden = true;
+    this.scrimEl.hidden = true;
+    this.callbacks.onClose?.();
+  }
+
+  isOpen(): boolean {
+    return this.openState;
+  }
+
+  private showContainer(): void {
+    this.openState = true;
+    this.scrimEl.hidden = false;
+    this.drawerEl.hidden = false;
+    window.requestAnimationFrame(() => {
+      if (this.openState) {
+        this.drawerEl.classList.add('is-open');
+      }
+    });
+  }
+
+  private buildProfilePane(
+    detail: WalletDetail,
+    isSelf: boolean,
+    showCompareUnlockHint: boolean,
+  ): HTMLElement {
+    const { profile } = detail;
+    const pane = createEl('div', 'drawer-pane');
+
     if (profile.isSample) {
       const demoNotice = createEl(
         'div',
         'drawer-demo-notice',
         'Demo placeholder. CoinGecko top_traders returns profitable wallets only, so unfilled Basement or Lobby slots use demo critters with no fabricated holdings or swaps. Paste any real Solana wallet above for live CoinGecko data.',
       );
-      scroll.appendChild(demoNotice);
+      pane.appendChild(demoNotice);
+    }
+
+    if (showCompareUnlockHint && !profile.isSample) {
+      const unlockNote = createEl(
+        'div',
+        'duel-unlock-note',
+        'Paste your own Solana wallet in the top bar to unlock Head-to-Head Compare vs Me.',
+      );
+      pane.appendChild(unlockNote);
     }
 
     const summarySection = createEl('section', 'ticket-section');
@@ -393,7 +570,7 @@ export class WalletDrawerController {
       ),
     );
     summarySection.append(summaryHead, summaryGrid);
-    scroll.appendChild(summarySection);
+    pane.appendChild(summarySection);
 
     if (profile.topToken || profile.worstToken || detail.tokenStats.length > 0) {
       const tokenSection = createEl('section', 'ticket-section');
@@ -449,7 +626,7 @@ export class WalletDrawerController {
         tokenSection.appendChild(statsList);
       }
 
-      scroll.appendChild(tokenSection);
+      pane.appendChild(tokenSection);
     }
 
     const holdingsSection = createEl('section', 'ticket-section');
@@ -480,7 +657,7 @@ export class WalletDrawerController {
       }
       holdingsSection.appendChild(holdingsWrap);
     }
-    scroll.appendChild(holdingsSection);
+    pane.appendChild(holdingsSection);
 
     const swapsSection = createEl('section', 'ticket-section');
     const swapsHead = createEl('div', 'ticket-section-head');
@@ -501,61 +678,340 @@ export class WalletDrawerController {
       }
       swapsSection.appendChild(swapsList);
     }
-    scroll.appendChild(swapsSection);
+    pane.appendChild(swapsSection);
 
-    this.drawerEl.append(head, perf, scroll, this.buildFooter(profile.wallet, profile.earnedFloor));
+    return pane;
   }
 
-  renderError(wallet: SolanaAddress, message: string): void {
-    this.showContainer();
-    this.drawerEl.replaceChildren();
+  private buildDuelPane(selfDetail: WalletDetail, theirDetail: WalletDetail): HTMLElement {
+    const pane = createEl('div', 'drawer-pane drawer-duel-pane');
 
-    const head = this.buildHeader({
-      eyebrow: 'Wallet Inspector',
-      sourceLabel: 'Error',
-      title: shortAddress(wallet),
-      badgeText: 'Unavailable',
-      badgeColor: '#E06B78',
-      badgeSoft: '#FDE8EB',
-      subtitle: 'Could not load onchain wallet telemetry.',
-      wallet,
-      explorerUrl: `https://solscan.io/account/${encodeURIComponent(wallet)}`,
-      isSelf: true,
-    });
+    const versusSection = createEl('section', 'ticket-section');
+    const versusGrid = createEl('div', 'duel-versus-grid');
 
-    const perf = this.buildPerf();
-    const scroll = createEl('div', 'ticket-scroll');
+    versusGrid.append(
+      this.buildDuelCard('YOU', selfDetail, 'self'),
+      createEl('div', 'duel-vs-medallion', 'VS'),
+      this.buildDuelCard('THEM', theirDetail, 'them'),
+    );
 
-    const errorNote = createEl('p', 'ticket-note drawer-error-note', message);
-    scroll.appendChild(errorNote);
-
-    this.drawerEl.append(head, perf, scroll, this.buildFooter(wallet, 1));
-  }
-
-  close(): void {
-    if (!this.openState) {
-      return;
+    const pnlDiff = theirDetail.profile.realizedPnlUsd - selfDetail.profile.realizedPnlUsd;
+    let gapText: string;
+    let gapTone: ValueTone;
+    if (pnlDiff > 0) {
+      gapText = `${formatSignedUsd(pnlDiff)} ahead of you`;
+      gapTone = 'warning';
+    } else if (pnlDiff < 0) {
+      gapText = `You lead by ${formatSignedUsd(Math.abs(pnlDiff))}`;
+      gapTone = 'positive';
+    } else {
+      gapText = 'Dead even on realized PnL';
+      gapTone = 'neutral';
     }
-    this.openState = false;
-    this.drawerEl.classList.remove('is-open');
-    this.drawerEl.hidden = true;
-    this.scrimEl.hidden = true;
-    this.callbacks.onClose?.();
-  }
+    const gapCallout = createEl('div', 'duel-gap-callout', gapText);
+    gapCallout.dataset.tone = gapTone;
 
-  isOpen(): boolean {
-    return this.openState;
-  }
+    versusSection.append(versusGrid, gapCallout);
+    pane.appendChild(versusSection);
 
-  private showContainer(): void {
-    this.openState = true;
-    this.scrimEl.hidden = false;
-    this.drawerEl.hidden = false;
-    window.requestAnimationFrame(() => {
-      if (this.openState) {
-        this.drawerEl.classList.add('is-open');
+    const barsSection = createEl('section', 'ticket-section');
+    const barsHead = createEl('div', 'ticket-section-head');
+    barsHead.append(
+      createEl('span', undefined, 'Head-to-Head Metrics'),
+      createEl('span', 'drawer-section-meta', 'You vs Them'),
+    );
+    barsSection.appendChild(barsHead);
+
+    const selfSwaps = selfDetail.profile.totalBuys + selfDetail.profile.totalSells;
+    const theirSwaps = theirDetail.profile.totalBuys + theirDetail.profile.totalSells;
+    const selfWin =
+      selfDetail.profile.winRatePct !== null && Number.isFinite(selfDetail.profile.winRatePct)
+        ? selfDetail.profile.winRatePct
+        : null;
+    const theirWin =
+      theirDetail.profile.winRatePct !== null && Number.isFinite(theirDetail.profile.winRatePct)
+        ? theirDetail.profile.winRatePct
+        : null;
+
+    barsSection.append(
+      this.buildDuelBarRow({
+        label: 'Realized PnL',
+        selfLabel: formatSignedUsd(selfDetail.profile.realizedPnlUsd),
+        theirLabel: formatSignedUsd(theirDetail.profile.realizedPnlUsd),
+        selfVal: selfDetail.profile.realizedPnlUsd,
+        theirVal: theirDetail.profile.realizedPnlUsd,
+        allowNegative: true,
+      }),
+      this.buildDuelBarRow({
+        label: 'Win Rate',
+        selfLabel: selfWin !== null ? `${selfWin.toFixed(0)}%` : 'N/A',
+        theirLabel: theirWin !== null ? `${theirWin.toFixed(0)}%` : 'N/A',
+        selfVal: selfWin ?? 0,
+        theirVal: theirWin ?? 0,
+        allowNegative: false,
+      }),
+      this.buildDuelBarRow({
+        label: 'Total Balance',
+        selfLabel: formatUsd(selfDetail.totalBalanceUsd),
+        theirLabel: formatUsd(theirDetail.totalBalanceUsd),
+        selfVal: selfDetail.totalBalanceUsd,
+        theirVal: theirDetail.totalBalanceUsd,
+        allowNegative: false,
+      }),
+      this.buildDuelBarRow({
+        label: 'Total Swaps',
+        selfLabel: String(selfSwaps),
+        theirLabel: String(theirSwaps),
+        selfVal: selfSwaps,
+        theirVal: theirSwaps,
+        allowNegative: false,
+      }),
+      this.buildDuelArchetypeRow(selfDetail.profile.archetype, theirDetail.profile.archetype),
+    );
+    pane.appendChild(barsSection);
+
+    const selfTokenMap = new Map<string, TokenHighlight>();
+    for (const stat of selfDetail.tokenStats) {
+      selfTokenMap.set(tokenKey(stat), stat);
+    }
+
+    const sharedPairs: SharedTokenPair[] = [];
+    const missedTokens: TokenHighlight[] = [];
+
+    for (const theirStat of theirDetail.tokenStats) {
+      const match = selfTokenMap.get(tokenKey(theirStat));
+      if (match) {
+        sharedPairs.push({ yours: match, theirs: theirStat });
+      } else {
+        missedTokens.push(theirStat);
       }
-    });
+    }
+
+    sharedPairs.sort(
+      (a, b) =>
+        Math.abs(b.yours.realizedPnlUsd) +
+        Math.abs(b.theirs.realizedPnlUsd) -
+        (Math.abs(a.yours.realizedPnlUsd) + Math.abs(a.theirs.realizedPnlUsd)),
+    );
+
+    const sharedSection = createEl('section', 'ticket-section');
+    const sharedHead = createEl('div', 'ticket-section-head');
+    sharedHead.append(
+      createEl('span', undefined, 'Shared Long-Tail Tokens'),
+      createEl('span', 'drawer-section-meta', `${sharedPairs.length} overlap`),
+    );
+    sharedSection.appendChild(sharedHead);
+
+    if (sharedPairs.length === 0) {
+      sharedSection.appendChild(
+        createEl(
+          'p',
+          'ticket-note',
+          'No overlapping long-tail tokens found between your wallet and theirs.',
+        ),
+      );
+    } else {
+      const sharedList = createEl('div', 'duel-list');
+      for (const pair of sharedPairs.slice(0, 8)) {
+        sharedList.appendChild(this.buildSharedTokenRow(pair));
+      }
+      sharedSection.appendChild(sharedList);
+    }
+    pane.appendChild(sharedSection);
+
+    const topMissed = missedTokens
+      .filter((stat) => stat.realizedPnlUsd > 0)
+      .sort((a, b) => b.realizedPnlUsd - a.realizedPnlUsd)
+      .slice(0, 4);
+
+    const missedSection = createEl('section', 'ticket-section');
+    const missedHead = createEl('div', 'ticket-section-head');
+    missedHead.append(
+      createEl('span', undefined, 'Top Plays They Hit That You Missed'),
+      createEl('span', 'drawer-section-meta', `${topMissed.length} shown`),
+    );
+    missedSection.appendChild(missedHead);
+
+    if (topMissed.length === 0) {
+      missedSection.appendChild(
+        createEl(
+          'p',
+          'ticket-note',
+          'No profitable tokens found outside the ones you already traded.',
+        ),
+      );
+    } else {
+      const missedList = createEl('div', 'duel-list');
+      for (const stat of topMissed) {
+        missedList.appendChild(this.buildMissedTokenRow(stat));
+      }
+      missedSection.appendChild(missedList);
+    }
+    pane.appendChild(missedSection);
+
+    return pane;
+  }
+
+  private buildDuelCard(
+    eyebrow: 'YOU' | 'THEM',
+    detail: WalletDetail,
+    side: 'self' | 'them',
+  ): HTMLElement {
+    const { profile } = detail;
+    const floor = FLOORS[profile.earnedFloor];
+    const card = createEl('div', `duel-card is-${side}`);
+
+    card.appendChild(createEl('span', 'duel-card-eyebrow', eyebrow));
+    card.appendChild(createEl('strong', 'duel-card-name', profile.displayName));
+
+    const floorBadge = createEl('span', 'duel-card-floor', `${floor.code} · ${floor.name}`);
+    floorBadge.style.backgroundColor = floor.softHex;
+    floorBadge.style.borderColor = floor.accentHex;
+    card.appendChild(floorBadge);
+
+    const pnlEl = createEl('span', 'duel-card-pnl', formatSignedUsd(profile.realizedPnlUsd));
+    pnlEl.dataset.tone = pnlTone(profile.realizedPnlUsd);
+    card.appendChild(pnlEl);
+
+    return card;
+  }
+
+  private buildDuelBarRow(params: {
+    readonly label: string;
+    readonly selfLabel: string;
+    readonly theirLabel: string;
+    readonly selfVal: number;
+    readonly theirVal: number;
+    readonly allowNegative: boolean;
+  }): HTMLElement {
+    const row = createEl('div', 'duel-bar-row');
+
+    const head = createEl('div', 'duel-bar-head');
+    const selfEl = createEl('span', 'duel-bar-val is-self', params.selfLabel);
+    const labelEl = createEl('span', 'duel-bar-label', params.label);
+    const theirEl = createEl('span', 'duel-bar-val is-them', params.theirLabel);
+
+    if (params.selfVal > params.theirVal) {
+      selfEl.classList.add('is-winner');
+    } else if (params.theirVal > params.selfVal) {
+      theirEl.classList.add('is-winner');
+    }
+
+    head.append(selfEl, labelEl, theirEl);
+
+    const { selfPct, theirPct } = computeDuelShares(
+      params.selfVal,
+      params.theirVal,
+      params.allowNegative,
+    );
+    const track = createEl('div', 'duel-bar-track');
+    const selfFill = createEl('div', 'duel-bar-fill-self');
+    selfFill.style.width = `${selfPct.toFixed(1)}%`;
+    const theirFill = createEl('div', 'duel-bar-fill-them');
+    theirFill.style.width = `${theirPct.toFixed(1)}%`;
+    track.append(selfFill, theirFill);
+
+    row.append(head, track);
+    return row;
+  }
+
+  private buildDuelArchetypeRow(
+    selfArchetype: TraderArchetype,
+    theirArchetype: TraderArchetype,
+  ): HTMLElement {
+    const row = createEl('div', 'duel-bar-row duel-archetype-row');
+    const selfPill = createEl('span', 'archetype-pill', selfArchetype);
+    selfPill.dataset.archetype = archetypeSlug(selfArchetype);
+    const labelEl = createEl('span', 'duel-bar-label', 'Archetype');
+    const theirPill = createEl('span', 'archetype-pill', theirArchetype);
+    theirPill.dataset.archetype = archetypeSlug(theirArchetype);
+
+    row.append(selfPill, labelEl, theirPill);
+    return row;
+  }
+
+  private buildSharedTokenRow(pair: SharedTokenPair): HTMLElement {
+    const { yours, theirs } = pair;
+    const row = createEl('div', 'duel-shared-row');
+
+    const top = createEl('div', 'duel-shared-top');
+    const symWrap = createEl('div', 'drawer-list-left');
+    symWrap.appendChild(createEl('strong', 'drawer-row-sym', theirs.symbol || yours.symbol));
+    if (theirs.name || yours.name) {
+      symWrap.appendChild(createEl('span', 'drawer-row-sub', theirs.name || yours.name));
+    }
+    const diff = yours.realizedPnlUsd - theirs.realizedPnlUsd;
+    const edgeText =
+      diff > 0
+        ? `You +${formatUsd(diff)}`
+        : diff < 0
+          ? `Them +${formatUsd(Math.abs(diff))}`
+          : 'Even';
+    const edgeTag = createEl('span', 'ticket-list-tag', edgeText);
+    edgeTag.dataset.tone = diff > 0 ? 'positive' : diff < 0 ? 'danger' : 'neutral';
+    top.append(symWrap, edgeTag);
+
+    const grid = createEl('div', 'duel-shared-grid');
+
+    const yourPnlCell = createEl('div', 'duel-shared-cell');
+    yourPnlCell.appendChild(createEl('span', 'duel-shared-label', 'Your PnL'));
+    const yourPnlVal = createEl(
+      'strong',
+      'duel-shared-val',
+      formatSignedUsd(yours.realizedPnlUsd),
+    );
+    yourPnlVal.dataset.tone = pnlTone(yours.realizedPnlUsd);
+    yourPnlCell.appendChild(yourPnlVal);
+
+    const theirPnlCell = createEl('div', 'duel-shared-cell');
+    theirPnlCell.appendChild(createEl('span', 'duel-shared-label', 'Their PnL'));
+    const theirPnlVal = createEl(
+      'strong',
+      'duel-shared-val',
+      formatSignedUsd(theirs.realizedPnlUsd),
+    );
+    theirPnlVal.dataset.tone = pnlTone(theirs.realizedPnlUsd);
+    theirPnlCell.appendChild(theirPnlVal);
+
+    const yourEntryCell = createEl('div', 'duel-shared-cell');
+    yourEntryCell.append(
+      createEl('span', 'duel-shared-label', 'Your Avg Entry'),
+      createEl('strong', 'duel-shared-val', formatPriceUsd(yours.avgBuyPriceUsd)),
+    );
+
+    const theirEntryCell = createEl('div', 'duel-shared-cell');
+    theirEntryCell.append(
+      createEl('span', 'duel-shared-label', 'Their Avg Entry'),
+      createEl('strong', 'duel-shared-val', formatPriceUsd(theirs.avgBuyPriceUsd)),
+    );
+
+    grid.append(yourPnlCell, theirPnlCell, yourEntryCell, theirEntryCell);
+    row.append(top, grid);
+    return row;
+  }
+
+  private buildMissedTokenRow(stat: TokenHighlight): HTMLElement {
+    const row = createEl('div', 'duel-missed-row');
+
+    const top = createEl('div', 'drawer-token-stat-top');
+    const left = createEl('div', 'drawer-list-left');
+    left.appendChild(createEl('strong', 'drawer-row-sym', stat.symbol));
+    if (stat.name) {
+      left.appendChild(createEl('span', 'drawer-row-sub', stat.name));
+    }
+
+    const pnlTag = createEl('span', 'ticket-list-tag', formatSignedUsd(stat.realizedPnlUsd));
+    pnlTag.dataset.tone = pnlTone(stat.realizedPnlUsd);
+    top.append(left, pnlTag);
+
+    const sub = createEl(
+      'div',
+      'drawer-token-subline',
+      `${stat.buys}B / ${stat.sells}S · Avg Buy ${formatPriceUsd(stat.avgBuyPriceUsd)} → Avg Sell ${formatPriceUsd(stat.avgSellPriceUsd)}`,
+    );
+
+    row.append(top, sub);
+    return row;
   }
 
   private buildHeader(params: {

@@ -10,20 +10,21 @@ import {
   parseSolanaAddress,
   sanitizeText,
   shortAddress,
+  type CameraViewMode,
   type FloorId,
+  type LocalAvatar,
   type NpcTrader,
-  type OnlinePlayer,
-  type ServerWsMessage,
   type SolanaAddress,
+  type TokenSpotlightResponse,
   type WalletDetail,
   type WalletProfile,
 } from '../shared/domain.ts';
 import { SoundEngine } from './audio/sound.ts';
 import {
   fetchFloors,
+  fetchTokenSpotlight,
   fetchWalletDetail,
   fetchWalletProfile,
-  TowerSocketClient,
 } from './net.ts';
 import { WalletDrawerController } from './ui/drawer.ts';
 import { HudController } from './ui/hud.ts';
@@ -61,54 +62,95 @@ function pnlBadgeTone(value: number): LoupeBadgeTone {
 }
 
 function buildLoupePayload(target: StageInspectTarget): LoupePayload {
-  if (target.kind === 'npc') {
-    const { npc } = target;
-    const floor = FLOORS[npc.floorId];
-    const roiText = formatRoiPct(npc.roiPct);
-    return {
-      key: `npc:${npc.wallet}:${npc.floorId}`,
-      eyebrow: `${floor.code} ${floor.name.toUpperCase()} · ${npc.isSample ? 'DEMO PLACEHOLDER' : npc.archetype.toUpperCase()}`,
-      title: npc.displayName,
-      badge: npc.isSample ? `DEMO · ${formatSignedUsd(npc.realizedPnlUsd)}` : formatSignedUsd(npc.realizedPnlUsd),
-      badgeTone: npc.isSample ? 'warning' : pnlBadgeTone(npc.realizedPnlUsd),
-      lines: [
-        { label: 'Token', value: `${npc.tokenSymbol} · ROI ${roiText}` },
-        { label: 'Volume', value: `Buy ${formatUsd(npc.totalBuyUsd)} · Sell ${formatUsd(npc.totalSellUsd)}` },
-        {
-          label: 'Avg Entry/Exit',
-          value: `${formatPriceUsd(npc.avgBuyPriceUsd)} / ${formatPriceUsd(npc.avgSellPriceUsd)}`,
-        },
-        { label: 'Trades', value: `${npc.buys}B / ${npc.sells}S · ${npc.archetype}` },
-      ],
-      hint: npc.isSample
-        ? 'Demo placeholder · Paste any Solana wallet for live CoinGecko data'
-        : 'Click for full multi-token PnL, holdings & swaps',
-    };
+  switch (target.kind) {
+    case 'npc': {
+      const { npc } = target;
+      const floor = FLOORS[npc.floorId];
+      const roiText = formatRoiPct(npc.roiPct);
+      return {
+        key: `npc:${npc.wallet}:${npc.floorId}`,
+        eyebrow: `${floor.code} ${floor.name.toUpperCase()} · ${npc.isSample ? 'DEMO PLACEHOLDER' : npc.archetype.toUpperCase()}`,
+        title: npc.displayName,
+        badge: npc.isSample
+          ? `DEMO · ${formatSignedUsd(npc.realizedPnlUsd)}`
+          : formatSignedUsd(npc.realizedPnlUsd),
+        badgeTone: npc.isSample ? 'warning' : pnlBadgeTone(npc.realizedPnlUsd),
+        lines: [
+          { label: 'Token', value: `${npc.tokenSymbol} · ROI ${roiText}` },
+          {
+            label: 'Volume',
+            value: `Buy ${formatUsd(npc.totalBuyUsd)} · Sell ${formatUsd(npc.totalSellUsd)}`,
+          },
+          {
+            label: 'Avg Entry/Exit',
+            value: `${formatPriceUsd(npc.avgBuyPriceUsd)} / ${formatPriceUsd(npc.avgSellPriceUsd)}`,
+          },
+          { label: 'Trades', value: `${npc.buys}B / ${npc.sells}S · ${npc.archetype}` },
+        ],
+        hint: npc.isSample
+          ? 'Demo placeholder · Paste any Solana wallet for live CoinGecko data'
+          : 'Click for full PnL, holdings, swaps & Compare vs Me',
+      };
+    }
+    case 'self': {
+      const { avatar } = target;
+      const earned = FLOORS[avatar.earnedFloor];
+      return {
+        key: `self:${avatar.wallet}`,
+        eyebrow: `YOU · EARNED ${earned.code} ${earned.name.toUpperCase()}`,
+        title: avatar.handle,
+        badge: formatSignedUsd(avatar.realizedPnlUsd),
+        badgeTone: pnlBadgeTone(avatar.realizedPnlUsd),
+        lines: [
+          { label: 'Wallet', value: shortAddress(avatar.wallet) },
+          { label: 'Realized', value: formatSignedUsd(avatar.realizedPnlUsd) },
+          { label: 'Top token', value: avatar.topTokenSymbol ?? 'None yet' },
+        ],
+        hint: 'Click to inspect your full CoinGecko wallet profile',
+      };
+    }
+    case 'floor': {
+      const floor = FLOORS[target.floorId];
+      const stats = target.stats;
+      return {
+        key: `floor:${target.floorId}:${stats?.totalTraders ?? 0}`,
+        eyebrow: `${floor.code} · ${floor.rangeLabel.toUpperCase()}`,
+        title: floor.name,
+        badge: stats ? `${stats.totalTraders} TRADERS` : floor.code,
+        badgeTone: target.floorId === 5 ? 'accent' : 'positive',
+        lines: [
+          { label: 'Combined PnL', value: stats ? formatSignedUsd(stats.combinedRealizedPnlUsd) : '-' },
+          {
+            label: 'Crowd',
+            value: stats ? `${stats.liveTraders} live · ${stats.humanTraders} humans` : 'Loading...',
+          },
+          { label: 'Top token', value: stats?.topTokenSymbol ?? 'Multiple' },
+        ],
+        hint: `Click to ride the elevator into ${floor.code} ${floor.name}`,
+      };
+    }
+    case 'token': {
+      return {
+        key: `token:${target.tokenAddress}`,
+        eyebrow: 'COINGECKO LONG-TAIL TOKEN',
+        title: `$${target.symbol.replace(/^\$/, '')}`,
+        badge: 'SPOTLIGHT',
+        badgeTone: 'accent',
+        lines: [{ label: 'Mint', value: shortAddress(target.tokenAddress) }],
+        hint: 'Click to spotlight this coin across all 5 floors',
+      };
+    }
   }
-
-  const { player, isSelf } = target;
-  const earned = FLOORS[player.earnedFloor];
-  return {
-    key: `player:${player.sessionId}:${player.viewingFloor}`,
-    eyebrow: isSelf
-      ? `YOU · EARNED ${earned.code} ${earned.name.toUpperCase()}`
-      : `ONLINE TRADER · EARNED ${earned.code}`,
-    title: player.handle,
-    badge: formatSignedUsd(player.realizedPnlUsd),
-    badgeTone: pnlBadgeTone(player.realizedPnlUsd),
-    lines: [
-      { label: 'Wallet', value: shortAddress(player.wallet) },
-      { label: 'Realized', value: formatSignedUsd(player.realizedPnlUsd) },
-      { label: 'Top token', value: player.topTokenSymbol ?? 'None yet' },
-    ],
-    hint: 'Click to inspect wallet holdings & swaps',
-  };
 }
 
-function parseInitialHash(): { floorId: FloorId; wallet: SolanaAddress | null } {
+function parseInitialHash(): {
+  viewMode: CameraViewMode;
+  floorId: FloorId;
+  wallet: SolanaAddress | null;
+} {
   const hash = window.location.hash.replace(/^#/, '');
   if (!hash) {
-    return { floorId: 5, wallet: null };
+    return { viewMode: 'tower', floorId: 5, wallet: null };
   }
   const params = new URLSearchParams(hash);
   const walletRaw = params.get('wallet');
@@ -116,38 +158,29 @@ function parseInitialHash(): { floorId: FloorId; wallet: SolanaAddress | null } 
   const wallet = walletRaw ? parseSolanaAddress(walletRaw) : null;
   const parsedFloor = parseFloorId(floorRaw);
   if (parsedFloor) {
-    return { floorId: parsedFloor, wallet };
+    return { viewMode: 'floor', floorId: parsedFloor, wallet };
   }
   const shortFloor = /^f([1-5])$/i.exec(hash);
   if (shortFloor?.[1]) {
     const f = parseFloorId(shortFloor[1]);
     if (f) {
-      return { floorId: f, wallet };
+      return { viewMode: 'floor', floorId: f, wallet };
     }
   }
-  return { floorId: 5, wallet };
+  return { viewMode: 'tower', floorId: 5, wallet };
 }
 
-function makeOfflineSelfPlayer(
-  profile: WalletProfile,
-  handle: string,
-  viewingFloor: FloorId,
-): OnlinePlayer {
+function profileToLocalAvatar(profile: WalletProfile, handle: string): LocalAvatar {
   return {
-    sessionId: 'local-offline',
     wallet: profile.wallet,
-    handle,
+    handle: handle || profile.displayName,
     earnedFloor: profile.earnedFloor,
-    viewingFloor,
     realizedPnlUsd: profile.realizedPnlUsd,
     topTokenSymbol: profile.topToken?.symbol ?? null,
     species: profile.species,
     accentColor: profile.accentColor,
     mood: profile.mood,
     seed: profile.seed,
-    x: 0.45,
-    facing: 1,
-    lastActionAt: 0,
   };
 }
 
@@ -163,37 +196,26 @@ function bootstrap(): void {
   const shareModalEl = requireEl<HTMLElement>('share-modal');
 
   const initial = parseInitialHash();
+  let viewMode: CameraViewMode = initial.viewMode;
   let viewingFloor: FloorId = initial.floorId;
   let selfProfile: WalletProfile | null = null;
+  let selfDetail: WalletDetail | null = null;
   let selfHandle = '';
-  let selfSessionId: string | null = null;
-  let roomPlayers: OnlinePlayer[] = [];
-  let wsConnected = false;
+  let activeSpotlight: TokenSpotlightResponse | null = null;
   let detailRequestSeq = 0;
+  let spotlightRequestSeq = 0;
 
   const detailCache = new Map<SolanaAddress, { readonly detail: WalletDetail; readonly at: number }>();
-  const DETAIL_CACHE_MS = 10 * 60 * 1000;
+  const spotlightCache = new Map<
+    SolanaAddress,
+    { readonly spotlight: TokenSpotlightResponse; readonly at: number }
+  >();
+  const CLIENT_CACHE_MS = 10 * 60 * 1000;
   const pressedKeys = { left: false, right: false };
 
   const sound = new SoundEngine();
   const loupe = new LoupeController(loupeEl);
   const shareModal = new ShareCardModal(shareModalEl);
-
-  const socket = new TowerSocketClient({
-    onStatus: (status) => {
-      wsConnected = status === 'connected';
-      hud.setConnectionStatus(status);
-      if (!wsConnected && selfProfile) {
-        const offlineSelf = makeOfflineSelfPlayer(selfProfile, selfHandle, viewingFloor);
-        selfSessionId = offlineSelf.sessionId;
-        roomPlayers = [offlineSelf];
-        stage.setPlayers(roomPlayers, selfSessionId);
-      }
-    },
-    onMessage: (msg) => {
-      handleServerMessage(msg);
-    },
-  });
 
   const drawer = new WalletDrawerController(walletDrawerEl, drawerScrimEl, {
     onJumpToWallet: (wallet) => {
@@ -210,27 +232,28 @@ function bootstrap(): void {
       }
       loupe.show(buildLoupePayload(target), clientX, clientY);
     },
-    onSelect: (target) => {
+    onSelectNpc: (npc) => {
+      inspectNpc(npc);
+    },
+    onSelectSelf: (avatar) => {
       sound.unlock();
       loupe.hide();
-      const wallet = target.kind === 'npc' ? target.npc.wallet : target.player.wallet;
-      const title = target.kind === 'npc' ? target.npc.displayName : target.player.handle;
-      const floorId = target.kind === 'npc' ? target.npc.floorId : target.player.earnedFloor;
-      const subtitle =
-        target.kind === 'npc'
-          ? `${target.npc.tokenSymbol} ${target.npc.archetype} · ${formatSignedUsd(target.npc.realizedPnlUsd)}`
-          : `Online trader · ${formatSignedUsd(target.player.realizedPnlUsd)}`;
-      void openWalletDrawer(wallet, title, floorId, subtitle);
+      void openWalletDrawer(
+        avatar.wallet,
+        avatar.handle,
+        avatar.earnedFloor,
+        `Your wallet · ${formatSignedUsd(avatar.realizedPnlUsd)}`,
+      );
     },
-    onLocalMove: (x, facing) => {
-      if (wsConnected && selfProfile) {
-        socket.send({ type: 'move', x, facing });
-      }
+    onEnterFloor: (floorId) => {
+      sound.unlock();
+      loupe.hide();
+      syncEnteredFloor(floorId);
     },
-    onLocalAction: (action) => {
-      if (wsConnected && selfProfile) {
-        socket.send({ type: 'action', action });
-      }
+    onSelectToken: (tokenAddress, symbol) => {
+      sound.unlock();
+      loupe.hide();
+      void activateSpotlight(tokenAddress, symbol);
     },
     onAmbientInteract: (index) => {
       sound.unlock();
@@ -269,6 +292,17 @@ function bootstrap(): void {
         sound.unlock();
         selectFloor(floorId);
       },
+      onToggleTowerView: () => {
+        sound.unlock();
+        toggleTowerView();
+      },
+      onSelectToken: (tokenAddress, symbol) => {
+        sound.unlock();
+        void activateSpotlight(tokenAddress, symbol);
+      },
+      onClearSpotlight: () => {
+        clearSpotlight();
+      },
       onSelectTrader: (npc) => {
         inspectNpc(npc);
       },
@@ -293,89 +327,54 @@ function bootstrap(): void {
     },
   );
 
-  function syncStagePlayers(): void {
-    stage.setPlayers(roomPlayers, selfSessionId);
+  function syncEnteredFloor(floorId: FloorId): void {
+    const previous = viewingFloor;
+    const dir: 'up' | 'down' = floorId >= previous ? 'up' : 'down';
+    viewMode = 'floor';
+    viewingFloor = floorId;
+    hud.setViewMode('floor');
+    hud.setViewingFloor(floorId, selfProfile?.earnedFloor ?? null);
+    sound.playElevator(dir);
+    window.history.replaceState(null, '', `#f${floorId}`);
   }
 
-  function handleServerMessage(msg: ServerWsMessage): void {
-    switch (msg.type) {
-      case 'room_state': {
-        selfSessionId = msg.selfSessionId;
-        roomPlayers = [...msg.players];
-        syncStagePlayers();
-        hud.setOnlineCounts(msg.onlineCounts);
-        break;
-      }
-      case 'player_joined': {
-        hud.setOnlineCounts(msg.onlineCounts);
-        if (msg.player.viewingFloor === viewingFloor) {
-          roomPlayers = roomPlayers.filter((p) => p.sessionId !== msg.player.sessionId);
-          roomPlayers.push(msg.player);
-          syncStagePlayers();
-        }
-        break;
-      }
-      case 'player_left': {
-        hud.setOnlineCounts(msg.onlineCounts);
-        if (msg.floorId === viewingFloor) {
-          roomPlayers = roomPlayers.filter((p) => p.sessionId !== msg.sessionId);
-          syncStagePlayers();
-        }
-        break;
-      }
-      case 'player_moved': {
-        roomPlayers = roomPlayers.map((p) =>
-          p.sessionId === msg.sessionId ? { ...p, x: msg.x, facing: msg.facing } : p,
-        );
-        syncStagePlayers();
-        break;
-      }
-      case 'player_action': {
-        if (msg.sessionId !== selfSessionId) {
-          stage.triggerRemoteAction(msg.sessionId, msg.action);
-        }
-        break;
-      }
-      case 'error': {
-        hud.showBanner(msg.message, 'warning');
-        break;
-      }
+  function toggleTowerView(): void {
+    loupe.hide();
+    if (viewMode === 'tower') {
+      viewMode = 'floor';
+      stage.setViewMode('floor', viewingFloor);
+      hud.setViewMode('floor');
+      hud.setViewingFloor(viewingFloor, selfProfile?.earnedFloor ?? null);
+      sound.playElevator('up');
+      window.history.replaceState(null, '', `#f${viewingFloor}`);
+    } else {
+      viewMode = 'tower';
+      stage.setViewMode('tower');
+      hud.setViewMode('tower');
+      sound.playElevator('down');
+      window.history.replaceState(null, '', '#tower');
     }
   }
 
-  function selectFloor(nextFloor: FloorId, forceTransition?: 'up' | 'down' | null): void {
+  function selectFloor(nextFloor: FloorId): void {
     const previous = viewingFloor;
-    const transition =
-      forceTransition !== undefined
-        ? forceTransition
-        : nextFloor > previous
-          ? 'up'
-          : nextFloor < previous
-            ? 'down'
-            : null;
+    const transition: 'up' | 'down' | null =
+      nextFloor > previous ? 'up' : nextFloor < previous ? 'down' : null;
 
     viewingFloor = nextFloor;
-    stage.setFloor(nextFloor, transition);
-    hud.setViewingFloor(nextFloor, selfProfile?.earnedFloor ?? null);
-
-    if (transition) {
-      sound.playElevator(transition);
-    }
-
-    if (selfProfile) {
-      if (wsConnected) {
-        socket.send({ type: 'switch_floor', viewingFloor: nextFloor });
-      } else {
-        const offlineSelf = makeOfflineSelfPlayer(selfProfile, selfHandle, nextFloor);
-        selfSessionId = offlineSelf.sessionId;
-        roomPlayers = [offlineSelf];
-        syncStagePlayers();
-      }
+    if (viewMode === 'tower') {
+      viewMode = 'floor';
+      stage.setViewMode('floor', nextFloor);
+      hud.setViewMode('floor');
+      sound.playElevator('up');
     } else {
-      roomPlayers = [];
-      syncStagePlayers();
+      stage.setFloor(nextFloor, transition);
+      if (transition) {
+        sound.playElevator(transition);
+      }
     }
 
+    hud.setViewingFloor(nextFloor, selfProfile?.earnedFloor ?? null);
     window.history.replaceState(null, '', `#f${nextFloor}`);
   }
 
@@ -390,17 +389,19 @@ function bootstrap(): void {
     try {
       const profile = await fetchWalletProfile(parsed);
       const handle = sanitizeText(rawHandle, MAX_HANDLE_LENGTH) || profile.displayName;
-      const direction: 'up' | 'down' = profile.earnedFloor >= viewingFloor ? 'up' : 'down';
 
       selfProfile = profile;
+      selfDetail = null;
       selfHandle = handle;
       viewingFloor = profile.earnedFloor;
+      viewMode = 'floor';
 
       hud.setWalletLoading(false, null);
       hud.setSelfProfile(profile, handle);
+      hud.setViewMode('floor');
       hud.setViewingFloor(profile.earnedFloor, profile.earnedFloor);
 
-      stage.triggerSelfDrop(profile.earnedFloor, direction);
+      stage.setLocalAvatar(profileToLocalAvatar(profile, handle), true);
       sound.playFloorReveal(profile.earnedFloor);
 
       const floor = FLOORS[profile.earnedFloor];
@@ -414,26 +415,76 @@ function bootstrap(): void {
         profile.realizedPnlUsd >= 0 ? 'positive' : 'warning',
       );
 
-      socket.send({
-        type: 'join',
-        wallet: profile.wallet,
-        handle,
-        viewingFloor: profile.earnedFloor,
-      });
-
-      if (!wsConnected) {
-        const offlineSelf = makeOfflineSelfPlayer(profile, handle, profile.earnedFloor);
-        selfSessionId = offlineSelf.sessionId;
-        roomPlayers = [offlineSelf];
-        syncStagePlayers();
-      }
-
       window.history.replaceState(null, '', `#f${profile.earnedFloor}`);
+
+      const walletForDetail = profile.wallet;
+      void fetchWalletDetail(walletForDetail)
+        .then((detail) => {
+          detailCache.set(walletForDetail, { detail, at: Date.now() });
+          if (selfProfile?.wallet === walletForDetail) {
+            selfDetail = detail;
+          }
+        })
+        .catch(() => {});
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not load wallet from CoinGecko';
       hud.setWalletLoading(false, message);
       hud.showBanner(message, 'warning');
     }
+  }
+
+  async function activateSpotlight(rawAddress: string, fallbackSymbol: string): Promise<void> {
+    const parsed = parseSolanaAddress(rawAddress);
+    if (!parsed) {
+      hud.setWalletLoading(false, 'Enter a valid Solana token mint address');
+      return;
+    }
+
+    if (activeSpotlight && activeSpotlight.tokenAddress === parsed) {
+      clearSpotlight();
+      return;
+    }
+
+    const cached = spotlightCache.get(parsed);
+    if (cached && Date.now() - cached.at < CLIENT_CACHE_MS) {
+      activeSpotlight = cached.spotlight;
+      stage.setSpotlight(cached.spotlight);
+      hud.setSpotlight(cached.spotlight, false);
+      sound.playBell();
+      return;
+    }
+
+    const seq = ++spotlightRequestSeq;
+    hud.setSpotlight(null, true);
+    hud.showBanner(
+      `Loading CoinGecko top traders for ${fallbackSymbol ? `$${fallbackSymbol.replace(/^\$/, '')}` : shortAddress(parsed)}...`,
+      'neutral',
+    );
+    try {
+      const spotlight = await fetchTokenSpotlight(parsed);
+      spotlightCache.set(parsed, { spotlight, at: Date.now() });
+      if (seq !== spotlightRequestSeq) {
+        return;
+      }
+      activeSpotlight = spotlight;
+      stage.setSpotlight(spotlight);
+      hud.setSpotlight(spotlight, false);
+      sound.playBell();
+    } catch (error) {
+      if (seq !== spotlightRequestSeq) {
+        return;
+      }
+      hud.setSpotlight(activeSpotlight, false);
+      const message = error instanceof Error ? error.message : 'Could not load token traders';
+      hud.showBanner(message, 'warning');
+    }
+  }
+
+  function clearSpotlight(): void {
+    spotlightRequestSeq += 1;
+    activeSpotlight = null;
+    stage.setSpotlight(null);
+    hud.setSpotlight(null, false);
   }
 
   async function openWalletDrawer(
@@ -445,8 +496,8 @@ function bootstrap(): void {
     const seq = ++detailRequestSeq;
     const isSelf = selfProfile?.wallet === wallet;
     const cached = detailCache.get(wallet);
-    if (cached && Date.now() - cached.at < DETAIL_CACHE_MS) {
-      drawer.renderDetail(cached.detail, isSelf);
+    if (cached && Date.now() - cached.at < CLIENT_CACHE_MS) {
+      drawer.renderDetail(cached.detail, isSelf, selfDetail);
       return;
     }
 
@@ -454,8 +505,11 @@ function bootstrap(): void {
     try {
       const detail = await fetchWalletDetail(wallet);
       detailCache.set(wallet, { detail, at: Date.now() });
+      if (isSelf) {
+        selfDetail = detail;
+      }
       if (seq === detailRequestSeq && drawer.isOpen()) {
-        drawer.renderDetail(detail, isSelf);
+        drawer.renderDetail(detail, isSelf, selfDetail);
       }
     } catch (error) {
       if (seq === detailRequestSeq && drawer.isOpen()) {
@@ -471,6 +525,8 @@ function bootstrap(): void {
         drawer.close();
       } else if (hud.isRosterOpen()) {
         hud.toggleRoster(false);
+      } else if (activeSpotlight) {
+        clearSpotlight();
       }
       shareModal.close();
       return;
@@ -480,6 +536,11 @@ function bootstrap(): void {
     }
 
     const key = event.key.toLowerCase();
+    if (key === 't') {
+      toggleTowerView();
+      return;
+    }
+
     if (key === '1' || key === '2' || key === '3' || key === '4' || key === '5') {
       const floor = parseFloorId(key);
       if (floor) {
@@ -493,21 +554,23 @@ function bootstrap(): void {
       return;
     }
 
-    if (key === 'a' || event.key === 'ArrowLeft') {
-      pressedKeys.left = true;
-      stage.setLocalKeys(pressedKeys);
-      return;
-    }
-    if (key === 'd' || event.key === 'ArrowRight') {
-      pressedKeys.right = true;
-      stage.setLocalKeys(pressedKeys);
-      return;
-    }
-    if (event.code === 'Space') {
-      event.preventDefault();
-      sound.unlock();
-      stage.localHop();
-      sound.playHop();
+    if (viewMode === 'floor') {
+      if (key === 'a' || event.key === 'ArrowLeft') {
+        pressedKeys.left = true;
+        stage.setLocalKeys(pressedKeys);
+        return;
+      }
+      if (key === 'd' || event.key === 'ArrowRight') {
+        pressedKeys.right = true;
+        stage.setLocalKeys(pressedKeys);
+        return;
+      }
+      if (event.code === 'Space') {
+        event.preventDefault();
+        sound.unlock();
+        stage.localHop();
+        sound.playHop();
+      }
     }
   });
 
@@ -529,19 +592,20 @@ function bootstrap(): void {
   });
 
   stage.setFloor(viewingFloor, null);
+  stage.setViewMode(viewMode, viewMode === 'floor' ? viewingFloor : undefined);
+  hud.setViewMode(viewMode);
   hud.setViewingFloor(viewingFloor, null);
   hud.setSoundEnabled(false);
   stage.start();
-  socket.connect();
 
   void fetchFloors()
     .then((floorsData) => {
       for (const floorId of FLOOR_IDS) {
         stage.setNpcs(floorId, floorsData.npcsByFloor[floorId]);
       }
+      stage.setFloorStats(floorsData.floorStats);
       stage.setTrendingPools(floorsData.trendingPools);
       hud.setFloorsData(floorsData);
-      hud.setOnlineCounts(floorsData.onlineCounts);
       if (initial.wallet) {
         void submitWallet(initial.wallet, '');
       }
