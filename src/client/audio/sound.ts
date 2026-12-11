@@ -46,11 +46,10 @@ const FLOOR_CHORDS_HZ: Readonly<Record<FloorId, readonly number[]>> = {
 
 const RATE_LIMIT_MS: Readonly<Record<string, number>> = {
   hop: 75,
-  nod: 80,
-  chat: 90,
   elevator: 180,
   floorReveal: 260,
   reed: 65,
+  bell: 110,
 };
 
 function nowMs(): number {
@@ -123,51 +122,33 @@ export class SoundEngine {
     });
   }
 
-  public playNod(): void {
-    if (!this.enabled || !this.allowRate('nod')) {
+  public playBell(): void {
+    if (!this.enabled || !this.allowRate('bell')) {
       return;
     }
     this.spawnVoice({
-      frequency: 440,
-      endFrequency: 329.63,
-      type: 'triangle',
-      gain: 0.095,
-      attackSec: 0.004,
-      decaySec: 0.08,
-      filterHz: 2100,
-    });
-    this.spawnVoice({
-      frequency: 329.63,
-      endFrequency: 392.0,
+      frequency: 1174.66,
       type: 'sine',
-      gain: 0.08,
-      attackSec: 0.004,
-      decaySec: 0.095,
-      delaySec: 0.055,
-      filterHz: 2200,
-    });
-  }
-
-  public playChat(): void {
-    if (!this.enabled || !this.allowRate('chat')) {
-      return;
-    }
-    this.spawnVoice({
-      frequency: 660,
-      endFrequency: 1020,
-      type: 'sine',
-      gain: 0.1,
-      attackSec: 0.005,
-      decaySec: 0.085,
+      gain: 0.11,
+      attackSec: 0.002,
+      decaySec: 0.52,
     });
     this.spawnVoice({
-      frequency: 980,
-      endFrequency: 1240,
+      frequency: 2349.32,
       type: 'triangle',
-      gain: 0.06,
-      attackSec: 0.005,
-      decaySec: 0.075,
-      delaySec: 0.06,
+      gain: 0.055,
+      attackSec: 0.002,
+      decaySec: 0.28,
+      detuneCents: 6,
+      filterHz: 3200,
+    });
+    this.spawnVoice({
+      frequency: 3135.96,
+      type: 'sine',
+      gain: 0.032,
+      attackSec: 0.002,
+      decaySec: 0.16,
+      detuneCents: -4,
     });
   }
 

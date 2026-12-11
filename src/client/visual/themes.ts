@@ -9,6 +9,25 @@ export type ThemeId =
 
 export type WashBlendMode = 'multiply' | 'source-over';
 
+export interface FloorArchitecturePalette {
+  readonly wallTop: string;
+  readonly wallBottom: string;
+  readonly wainscot: string;
+  readonly trim: string;
+  readonly wood: string;
+  readonly woodDark: string;
+  readonly brass: string;
+  readonly brassHighlight: string;
+  readonly floorLight: string;
+  readonly floorDark: string;
+  readonly rugPrimary: string;
+  readonly rugAccent: string;
+  readonly skyTop: string;
+  readonly skyBottom: string;
+  readonly glowColor: string;
+  readonly vignette: string;
+}
+
 export interface ThemePalette {
   readonly id: ThemeId;
   readonly name: string;
@@ -34,24 +53,25 @@ export interface ThemePalette {
   readonly blockFill: string;
   readonly washBlend: WashBlendMode;
   readonly isDark: boolean;
+  readonly arch: FloorArchitecturePalette;
 }
 
 export const FLOOR_THEMES: Readonly<Record<FloorId, ThemePalette>> = {
   1: {
     id: 'floor-1',
     name: 'Basement',
-    subtitle: 'Overcast Slate',
-    swatch: ['#E4EAF4', '#6B7EA8', '#98A8C9'],
-    bg: '#E4EAF4',
-    bgWarm: '#D8E0EE',
+    subtitle: 'Tea & Boiler Cellar',
+    swatch: ['#D3DCEB', '#6B7EA8', '#D9A54C'],
+    bg: '#DCE3F0',
+    bgWarm: '#CFD8E8',
     surface: '#F4F7FC',
-    surfaceAlt: '#D2DCEB',
+    surfaceAlt: '#C9D3E5',
     ink: '#1E273B',
     inkSoft: '#34415C',
     inkMuted: '#637191',
     ochre: '#E6C26E',
     tangerine: '#DE9086',
-    gold: '#F2D27A',
+    gold: '#F5D276',
     taupe: '#93A2BE',
     wing: '#CED8EB',
     belly: '#FFFFFF',
@@ -62,12 +82,30 @@ export const FLOOR_THEMES: Readonly<Record<FloorId, ThemePalette>> = {
     blockFill: '#CBD6EA',
     washBlend: 'multiply',
     isDark: false,
+    arch: {
+      wallTop: '#C5CFE3',
+      wallBottom: '#B5C2DA',
+      wainscot: '#98A8C4',
+      trim: '#5E6E8E',
+      wood: '#C88D63',
+      woodDark: '#8F5B3C',
+      brass: '#D8A348',
+      brassHighlight: '#FCE7A2',
+      floorLight: '#DFE5F0',
+      floorDark: '#C2CCE0',
+      rugPrimary: '#CE7E6A',
+      rugAccent: '#EBC770',
+      skyTop: '#7D92B6',
+      skyBottom: '#BAC8DF',
+      glowColor: '#F8D477',
+      vignette: '#26324B',
+    },
   },
   2: {
     id: 'floor-2',
     name: 'Lobby',
-    subtitle: 'Mint Morning',
-    swatch: ['#E9F6F1', '#47B58F', '#86D4B8'],
+    subtitle: 'Botanical Conservatory',
+    swatch: ['#E9F6F1', '#47B58F', '#D49E6A'],
     bg: '#E9F6F1',
     bgWarm: '#DCF0E8',
     surface: '#F7FCFA',
@@ -88,11 +126,29 @@ export const FLOOR_THEMES: Readonly<Record<FloorId, ThemePalette>> = {
     blockFill: '#CCEADB',
     washBlend: 'multiply',
     isDark: false,
+    arch: {
+      wallTop: '#E5F4EE',
+      wallBottom: '#D3ECE2',
+      wainscot: '#BFE2D5',
+      trim: '#437365',
+      wood: '#D29B67',
+      woodDark: '#9A6B40',
+      brass: '#E2B649',
+      brassHighlight: '#FFF2BA',
+      floorLight: '#F6FCF9',
+      floorDark: '#CCE7DC',
+      rugPrimary: '#E3977D',
+      rugAccent: '#F3D278',
+      skyTop: '#B5E2EE',
+      skyBottom: '#ECFAF4',
+      glowColor: '#FCE49A',
+      vignette: '#244138',
+    },
   },
   3: {
     id: 'floor-3',
     name: 'Trading Floor',
-    subtitle: 'Glacier Blue',
+    subtitle: 'Exchange Pit & Ticker Hall',
     swatch: ['#ECF3FC', '#4C7CF0', '#62C8A5'],
     bg: '#ECF3FC',
     bgWarm: '#E1ECFA',
@@ -114,11 +170,29 @@ export const FLOOR_THEMES: Readonly<Record<FloorId, ThemePalette>> = {
     blockFill: '#D4E4FC',
     washBlend: 'multiply',
     isDark: false,
+    arch: {
+      wallTop: '#E4EEFC',
+      wallBottom: '#D2E2F7',
+      wainscot: '#BBD0EE',
+      trim: '#3D5584',
+      wood: '#7E96BD',
+      woodDark: '#4A628B',
+      brass: '#DFB34C',
+      brassHighlight: '#FBE8A4',
+      floorLight: '#F4F9FF',
+      floorDark: '#D2E2F7',
+      rugPrimary: '#4C7CF0',
+      rugAccent: '#62C8A5',
+      skyTop: '#B4D3FA',
+      skyBottom: '#EBF3FD',
+      glowColor: '#7BE2BF',
+      vignette: '#1F2F52',
+    },
   },
   4: {
     id: 'floor-4',
     name: 'Sky Deck',
-    subtitle: 'Peach Sunset',
+    subtitle: 'Golden-Hour Terrace',
     swatch: ['#FDF0EC', '#E88677', '#F5C47C'],
     bg: '#FDF0EC',
     bgWarm: '#F8E3DC',
@@ -140,12 +214,30 @@ export const FLOOR_THEMES: Readonly<Record<FloorId, ThemePalette>> = {
     blockFill: '#F7D9D0',
     washBlend: 'multiply',
     isDark: false,
+    arch: {
+      wallTop: '#F8DCD3',
+      wallBottom: '#F2C9BE',
+      wainscot: '#DEAC9D',
+      trim: '#7D4E46',
+      wood: '#C57D5E',
+      woodDark: '#8A4F3A',
+      brass: '#E2AE4B',
+      brassHighlight: '#FFF0B4',
+      floorLight: '#F4D9C7',
+      floorDark: '#E1B9A2',
+      rugPrimary: '#E38273',
+      rugAccent: '#F6CB77',
+      skyTop: '#DF9194',
+      skyBottom: '#FCE4BC',
+      glowColor: '#FFD374',
+      vignette: '#4A2B2E',
+    },
   },
   5: {
     id: 'floor-5',
     name: 'Penthouse',
-    subtitle: 'Sunlit Cream-Gold',
-    swatch: ['#FBF5E4', '#D49A2A', '#F4D47A'],
+    subtitle: 'Domed Trophy Observatory',
+    swatch: ['#FBF5E4', '#D49A2A', '#C9575B'],
     bg: '#FBF5E4',
     bgWarm: '#F5E9CC',
     surface: '#FFFCF4',
@@ -166,6 +258,24 @@ export const FLOOR_THEMES: Readonly<Record<FloorId, ThemePalette>> = {
     blockFill: '#F5E4B8',
     washBlend: 'multiply',
     isDark: false,
+    arch: {
+      wallTop: '#FAF1D9',
+      wallBottom: '#F1E1BC',
+      wainscot: '#E6D09E',
+      trim: '#B78428',
+      wood: '#C99B58',
+      woodDark: '#8F6830',
+      brass: '#DFAA34',
+      brassHighlight: '#FFF5C4',
+      floorLight: '#FFFBF0',
+      floorDark: '#EDE0BC',
+      rugPrimary: '#C8585B',
+      rugAccent: '#EBC258',
+      skyTop: '#C5E1F5',
+      skyBottom: '#FCF0D0',
+      glowColor: '#FAD774',
+      vignette: '#46361A',
+    },
   },
 } as const;
 
