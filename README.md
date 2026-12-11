@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./public/logo.png" alt="blepblep logo" width="128" height="128" />
+</p>
+
 # blepblep
 
 A 5-story interactive Solana trader tower built for the Superteam and CoinGecko Long Tail hackathon, using the hand-inked Canvas2D critter aesthetic of `nodnod` and CoinGecko Onchain APIs.

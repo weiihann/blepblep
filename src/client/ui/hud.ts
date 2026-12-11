@@ -221,10 +221,16 @@ export class HudController {
     elements.hudTop.replaceChildren();
 
     const brandGroup = createEl('div', 'hud-brand-group');
-    const brand = createEl('div', 'hud-brand');
-    const brandMark = createEl('span', 'hud-brand-mark', '◈');
-    brandMark.setAttribute('aria-hidden', 'true');
-    brand.append(brandMark, createEl('span', undefined, 'BLEPBLEP'));
+    const brand = createEl('button', 'hud-brand');
+    brand.type = 'button';
+    brand.title = 'Toggle 5-story Tower View';
+    brand.addEventListener('click', () => this.callbacks.onToggleTowerView());
+    const brandLogo = createEl('img', 'hud-brand-logo');
+    brandLogo.src = '/logo.png';
+    brandLogo.alt = '';
+    brandLogo.width = 26;
+    brandLogo.height = 26;
+    brand.append(brandLogo, createEl('span', undefined, 'BLEPBLEP'));
     brandGroup.appendChild(brand);
 
     const centerWrap = createEl('div', 'hud-center');

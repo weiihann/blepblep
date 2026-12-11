@@ -180,7 +180,10 @@ input:focus-visible,
 .hud-brand {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  border: none;
+  padding: 2px 4px;
+  border-radius: 10px;
   font-family: var(--font-sans);
   font-size: 13.5px;
   font-weight: 800;
@@ -189,10 +192,16 @@ input:focus-visible,
   white-space: nowrap;
 }
 
-.hud-brand-mark {
-  color: var(--active-accent);
-  font-size: 15px;
-  line-height: 1;
+.hud-brand:hover {
+  background-color: var(--active-soft);
+}
+
+.hud-brand-logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: block;
+  flex: none;
 }
 
 .hud-center {
