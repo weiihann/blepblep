@@ -1161,6 +1161,9 @@ function parseTopTraderToNpc(
   const avgSellPriceUsd = trader.average_sell_price_usd ?? null;
   const tokenBalance = trader.token_balance ?? null;
   const buys = trader.total_buy_count ?? 0;
+  if (buys <= 0) {
+    return null;
+  }
   const sells = trader.total_sell_count ?? 0;
   const isAutomated = buys + sells > AUTOMATED_TRADE_THRESHOLD;
   const roiPct = computeRoiPct(realizedPnlUsd, totalBuyUsd);
@@ -1695,13 +1698,13 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
     const parsed = walletPnlResponseSchema.safeParse(outcome.data);
     const attrs = parsed.success ? parsed.data.data?.attributes : undefined;
     const solanaNet = attrs?.networks?.find((net) => net.network === 'solana');
-    const realizedPnlUsd =
+    const rawRealizedPnlUsd =
       attrs?.total_realized_pnl_usd ?? solanaNet?.realized_pnl_usd ?? 0;
     const unrealizedPnlUsd =
       attrs?.total_unrealized_pnl_usd ?? solanaNet?.unrealized_pnl_usd ?? 0;
 
     const rawStats = attrs?.token_stats ?? [];
-    const tokenStats: TokenHighlight[] = rawStats
+    const allSolanaStats: TokenHighlight[] = rawStats
       .filter((row) => !row.network || row.network === 'solana')
       .map((row) => {
         const address = row.address ?? '';
@@ -1720,12 +1723,24 @@ export function createCoinGeckoService(options: CoinGeckoServiceOptions = {}): C
           buys: row.total_buy_count ?? 0,
           sells: row.total_sell_count ?? 0,
         };
-      })
+      });
+
+    const zeroBuyPnlSum = allSolanaStats
+      .filter((row) => row.buys <= 0)
+      .reduce((sum, row) => sum + row.realizedPnlUsd, 0);
+
+    const tokenStats = allSolanaStats
+      .filter((row) => row.buys > 0)
       .sort((a, b) => b.realizedPnlUsd - a.realizedPnlUsd);
+
+    const totalTokensTraded = attrs?.total_tokens ?? solanaNet?.tokens ?? allSolanaStats.length;
+    const realizedPnlUsd =
+      allSolanaStats.length > 0 && totalTokensTraded <= allSolanaStats.length
+        ? tokenStats.reduce((sum, row) => sum + row.realizedPnlUsd, 0)
+        : rawRealizedPnlUsd - zeroBuyPnlSum;
 
     const topToken = tokenStats[0] ?? null;
     const worstToken = tokenStats.length > 0 ? (tokenStats[tokenStats.length - 1] ?? null) : null;
-    const totalTokensTraded = attrs?.total_tokens ?? solanaNet?.tokens ?? tokenStats.length;
     const summary = summarizeTokenStats(realizedPnlUsd, tokenStats);
     const earnedFloor = floorForRealizedPnl(realizedPnlUsd);
     const style = critterStyleForWallet(wallet, realizedPnlUsd, earnedFloor);

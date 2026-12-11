@@ -1004,4 +1004,128 @@ describe('CoinGecko Token Spotlight', () => {
     expect(customSample.traders.every((t) => t.tokenAddress === SPOTLIGHT_MINT)).toBe(true);
     expect(service.getStats().cachedTokens).toBe(2);
   });
+
+  test('filters zero-buy transfer sells from top_traders and adjusts wallet PnL for both complete and truncated token_stats', async () => {
+    const completeWallet = makeSyntheticSolanaAddress(901);
+    const truncatedWallet = makeSyntheticSolanaAddress(902);
+    const zeroBuyDumper = makeSyntheticSolanaAddress(903);
+    const realBuyer = makeSyntheticSolanaAddress(904);
+
+    const mockFetch: FetchLike = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes(`/tokens/${WIF_MINT}/top_traders`)) {
+        return jsonResp({
+          data: {
+            attributes: {
+              traders: [
+                {
+                  address: zeroBuyDumper,
+                  realized_pnl_usd: '5860000',
+                  total_buy_usd: '0',
+                  total_sell_usd: '5860000',
+                  total_buy_count: 0,
+                  total_sell_count: 12,
+                },
+                {
+                  address: realBuyer,
+                  realized_pnl_usd: '22000',
+                  total_buy_usd: '10000',
+                  total_sell_usd: '32000',
+                  total_buy_count: 4,
+                  total_sell_count: 6,
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (url.includes(`/tokens/${WIF_MINT}`)) {
+        return jsonResp({
+          data: { attributes: { address: WIF_MINT, symbol: 'WIF', name: 'dogwifhat', price_usd: '1.2' } },
+        });
+      }
+      if (url.includes(`/wallets/${completeWallet}/pnl`)) {
+        return jsonResp({
+          data: {
+            attributes: {
+              wallet_address: completeWallet,
+              total_realized_pnl_usd: '3900',
+              total_unrealized_pnl_usd: '0',
+              total_tokens: 2,
+              token_stats: [
+                {
+                  network: 'solana',
+                  address: USDC_MINT,
+                  symbol: 'USD1',
+                  name: 'USD1',
+                  realized_pnl_usd: '3700',
+                  total_buy_count: 0,
+                  total_sell_count: 5,
+                },
+                {
+                  network: 'solana',
+                  address: WIF_MINT,
+                  symbol: 'WIF',
+                  name: 'dogwifhat',
+                  realized_pnl_usd: '200',
+                  total_buy_count: 3,
+                  total_sell_count: 3,
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (url.includes(`/wallets/${truncatedWallet}/pnl`)) {
+        return jsonResp({
+          data: {
+            attributes: {
+              wallet_address: truncatedWallet,
+              total_realized_pnl_usd: '1800',
+              total_unrealized_pnl_usd: '0',
+              total_tokens: 225,
+              token_stats: [
+                {
+                  network: 'solana',
+                  address: USDC_MINT,
+                  symbol: 'USD1',
+                  name: 'USD1',
+                  realized_pnl_usd: '1500',
+                  total_buy_count: 0,
+                  total_sell_count: 4,
+                },
+                {
+                  network: 'solana',
+                  address: WIF_MINT,
+                  symbol: 'WIF',
+                  name: 'dogwifhat',
+                  realized_pnl_usd: '900',
+                  total_buy_count: 4,
+                  total_sell_count: 4,
+                },
+              ],
+            },
+          },
+        });
+      }
+      return jsonResp({ data: [] });
+    };
+
+    const service = createCoinGeckoService({
+      apiKey: 'cg-test-key',
+      fetchFn: mockFetch,
+    });
+
+    const spotlight = await service.lookupTokenSpotlight(WIF_ADDR);
+    expect(spotlight.traders.map((t) => t.wallet)).toEqual([realBuyer]);
+
+    const completeProfile = await service.lookupWalletProfile(completeWallet);
+    expect(completeProfile.realizedPnlUsd).toBe(200);
+    expect(completeProfile.earnedFloor).toBe(1);
+    expect(completeProfile.topToken?.symbol).toBe('WIF');
+
+    const truncatedProfile = await service.lookupWalletProfile(truncatedWallet);
+    expect(truncatedProfile.realizedPnlUsd).toBe(300);
+    expect(truncatedProfile.earnedFloor).toBe(1);
+  });
 });
