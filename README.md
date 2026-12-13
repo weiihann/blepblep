@@ -10,8 +10,8 @@ Paste any Solana wallet to ride the elevator to your realized PnL floor, inspect
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-blepblep.workers.dev-DDA832?style=for-the-badge&logo=cloudflare&logoColor=1F2B46)](https://blepblep.weii-hann-work.workers.dev/)
 [![CoinGecko Onchain API](https://img.shields.io/badge/Data-CoinGecko%20Onchain%20API-45A884?style=for-the-badge)](https://docs.coingecko.com/reference/endpoint-overview)
-[![Hackathon](https://img.shields.io/badge/Superteam-Long%20Tail%20Hackathon-4B82E8?style=for-the-badge)](https://superteam.fun/earn/hackathon/long-tail#tracks-section)
-[![Runtime](https://img.shields.io/badge/Stack-Bun%20%2B%20TypeScript%20%2B%20Canvas2D-1F2B46?style=for-the-badge)](./package.json)
+[![Hackathon](https://img.shields.io/badge/Superteam-Long%20Tail%20%C2%B7%20Consumer%20Apps-4B82E8?style=for-the-badge)](https://superteam.fun/earn/hackathon/long-tail#tracks-section)
+[![License: MIT](https://img.shields.io/badge/License-MIT-1F2B46?style=for-the-badge)](./LICENSE)
 
 <br />
 
@@ -108,8 +108,10 @@ flowchart LR
 ```text
 blepblep/
 ├── index.html                    # App shell and Google Fonts
+├── slides.html                   # 3-slide hackathon pitch deck
+├── LICENSE                       # MIT license
 ├── public/                       # Crowned blep Shiba logo and favicon
-├── docs/                         # README screenshots
+├── docs/                         # README screenshots and pitch script
 ├── src/
 │   ├── shared/domain.ts          # Floor tiers, archetypes, critter mapping, address validation
 │   ├── server/coingecko.ts       # CoinGecko Onchain client, seed job, PnL adjustment, caches
@@ -173,3 +175,7 @@ bun run build
    - `CLOUDFLARE_ACCOUNT_ID`
    - `COINGECKO_API_KEY`
 2. Push to `main`. [.github/workflows/deploy.yml](./.github/workflows/deploy.yml) runs `bun run typecheck`, `bun test`, `bun run build`, deploys with `bun x wrangler@4 deploy`, and syncs `COINGECKO_API_KEY`.
+
+## License
+
+MIT. See [LICENSE](./LICENSE).
